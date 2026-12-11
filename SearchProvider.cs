@@ -23,12 +23,15 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
     private static readonly string[] ThemePhrases = ["主題曲", "主题曲", "theme song", "テーマソング"];
     private static readonly Regex ThemeAbbreviation = new(@"(?<![a-z0-9])(?:OP|ED)(?:[1-9][0-9]?)?(?![a-z0-9])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex TrackNumber = new(@"^\s*(?:[0-9]{1,3}[.、)_:–-]\s+|\[[0-9]{1,3}\]\s*)", RegexOptions.CultureInvariant);
+    private static readonly Regex LeadingThemeTitle = new(@"^(?:what\s+(?:is|are)\s+)?(?:the\s+)?(?:(?:opening|ending)\s+(?:theme|song)|op|ed)\s+(?:of|from|for)\s+(?<title>.+)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex TrailingSeason = new(@"\s*(?:第[0-9一二三四五六七八九十]+[季期](?:前半|後半|后半|上半|下半)?|(?:season|cour)\s+[0-9]+)\s*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     public string Name => "Media Clue";
     public int Priority => 50;
     public MetadataPluginType Type => MetadataPluginType.SearchProvider;
 
     public bool CanSearch(SearchProviderQuery query) => Plugin.Instance?.Configuration is { IsReady: true } config &&
-        query.UserId is { } id && id != Guid.Empty && EligibleKinds(query).Length > 0 && GetClue(query.SearchTerm, config.AutoDetect) is not null;
+        query.UserId is { } id && id != Guid.Empty && GetClue(query.SearchTerm, config.AutoDetect) is { } clue &&
+        EligibleKinds(query, IsThemeClue(clue)).Length > 0;
 
     public async Task<IReadOnlyList<SearchResult>> SearchAsync(SearchProviderQuery query, CancellationToken ct)
     {
@@ -38,14 +41,22 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
             return [];
         var explicitSearch = HasAiPrefix(query.SearchTerm?.TrimStart() ?? string.Empty);
         var themes = IsThemeClue(clue);
+        var kinds = EligibleKinds(query, themes);
+        if (kinds.Length == 0) return [];
+        var series = themes ? GetSeriesHint(clue) : null;
+        Func<CancellationToken, LibraryTrackHint[]>? findHints = series is { } show ? token => FindTrackHints(id, show, token) : null;
         BaseItem? ReadVisible(Guid itemId) => library.GetItemById<BaseItem>(itemId, user);
         try
         {
             await Task.Delay(220, ct);
             if (!explicitSearch && await HasExactTitleAsync(database, id, clue, ReadVisible, ct)) return [];
-            var candidates = AddSeriesContext(await ai.ResolveAsync(config, id, clue, ct), clue, themes);
+            var candidates = await ai.ResolveAsync(config, id, clue, ct, findHints);
+            if (series is not null) candidates = candidates.Select(candidate => candidate with
+            {
+                SeriesNames = [.. (candidate.SeriesNames ?? []), series]
+            }).ToArray();
             var matchStart = Stopwatch.GetTimestamp();
-            var matches = await LookupAsync(database, query, candidates, EligibleKinds(query), ReadVisible, ct);
+            var matches = await LookupAsync(database, query, candidates, kinds, ReadVisible, ct);
             if (themes) logger.LogInformation("Media Clue matched {Count} native items in {Milliseconds:F0} ms after web search.",
                 matches.Count, Stopwatch.GetElapsedTime(matchStart).TotalMilliseconds);
             var limit = themes ? Math.Max(1, query.Limit ?? int.MaxValue) : Math.Clamp(query.Limit ?? 12, 1, 30);
@@ -64,21 +75,73 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
         }
     }
 
-    private static Candidate[] AddSeriesContext(Candidate[] candidates, string clue, bool themes)
+    internal static string? GetSeriesHint(string clue)
     {
-        if (!themes) return candidates;
-        // A compact title followed by OP/ED often exactly matches the local soundtrack folder.
-        var parts = ThemeAbbreviation.Matches(clue);
-        if (parts.Count != 1 || clue[(parts[0].Index + parts[0].Length)..].Trim(' ', '?', '？').Length > 0) return candidates;
-        var title = clue[..parts[0].Index].Trim();
-        return title.Length is < 2 or > 120 ? candidates : candidates.Select(candidate => candidate with
+        var text = clue.Normalize(NormalizationForm.FormKC).Trim().TrimEnd('?');
+        var leading = LeadingThemeTitle.Match(text);
+        var end = text.Length;
+        if (!leading.Success)
         {
-            SeriesNames = [.. (candidate.SeriesNames ?? []), title]
-        }).ToArray();
+            foreach (Match abbreviation in ThemeAbbreviation.Matches(text))
+                if (abbreviation.Index > 0) end = Math.Min(end, abbreviation.Index);
+            foreach (var phrase in OpeningPhrases.Concat(EndingPhrases).Concat(ThemePhrases))
+            {
+                var index = text.IndexOf(phrase, StringComparison.OrdinalIgnoreCase);
+                if (index > 0) end = Math.Min(end, index);
+            }
+            if (end == text.Length) return null;
+        }
+        var title = leading.Success ? leading.Groups["title"].Value : text[..end];
+        title = title.Trim(' ', ':', '：', '「', '」', '『', '』', '《', '》', '"', '的', 'の');
+        title = TrailingSeason.Replace(title, string.Empty).Trim();
+        return title.Length is >= 2 and <= 100 ? title : null;
     }
 
-    private static BaseItemKind[] EligibleKinds(SearchProviderQuery query) => Supported.Where(kind =>
-        query.IncludeItemTypes.Length > 0 ? query.IncludeItemTypes.Contains(kind) : !query.ExcludeItemTypes.Contains(kind)).ToArray();
+    private LibraryTrackHint[] FindTrackHints(Guid userId, string series, CancellationToken ct)
+    {
+        if (users.GetUserById(userId) is not { } user) return [];
+        try
+        {
+            var albums = library.GetItemList(new InternalItemsQuery(user)
+            {
+                Recursive = true, IncludeItemTypes = [BaseItemKind.MusicAlbum], NameStartsWith = series,
+                Limit = 6, EnableTotalRecordCount = false
+            }, allowExternalContent: false);
+            var hints = new List<LibraryTrackHint>();
+            var seen = new HashSet<Guid>();
+            foreach (var item in albums)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (library.GetItemById<BaseItem>(item.Id, user) is not { } album || !WithinSeries(album.Name, series)) continue;
+                var tracks = library.GetItemList(new InternalItemsQuery(user)
+                {
+                    ParentId = album.Id, Recursive = true, IncludeItemTypes = [BaseItemKind.Audio],
+                    Limit = 16, EnableTotalRecordCount = false
+                }, allowExternalContent: false);
+                foreach (var track in tracks)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (library.GetItemById<Audio>(track.Id, user) is not { } audio ||
+                        string.IsNullOrWhiteSpace(audio.Name) || !seen.Add(audio.Id)) continue;
+                    hints.Add(new LibraryTrackHint(Short(audio.Name), audio.Artists.Where(artist => !string.IsNullOrWhiteSpace(artist))
+                        .Take(4).Select(Short).ToArray(), Short(album.Name)));
+                    if (hints.Count == 16) return hints.ToArray();
+                }
+            }
+            return hints.ToArray();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogDebug("Media Clue library candidates unavailable ({Type}); using web evidence.", ex.GetType().Name);
+            return [];
+        }
+
+        static string Short(string value) => value[..Math.Min(value.Length, 180)];
+    }
+
+    private static BaseItemKind[] EligibleKinds(SearchProviderQuery query, bool themes) => Supported.Where(kind =>
+        (!themes || kind == BaseItemKind.Audio) &&
+        (query.IncludeItemTypes.Length > 0 ? query.IncludeItemTypes.Contains(kind) : !query.ExcludeItemTypes.Contains(kind))).ToArray();
 
     internal static string? GetClue(string? input, bool auto)
     {
@@ -102,17 +165,19 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
     {
         if (query.Length < 4) return ThemeRoles.None;
         var text = query.Normalize(NormalizationForm.FormKC);
-        var roles = ReadThemeCredits(text);
+        var roles = ReadThemeCredits(text, LeadingThemeTitle.IsMatch(text) || text.StartsWith("OP ", StringComparison.Ordinal) ||
+            text.StartsWith("ED ", StringComparison.Ordinal));
         return roles != ThemeRoles.None ? roles : ContainsAny(text, ThemePhrases) ? ThemeRoles.Both : ThemeRoles.None;
     }
 
-    internal static ThemeRoles ReadThemeCredits(string text)
+    internal static ThemeRoles ReadThemeCredits(string text, bool includeLeadingAbbreviation = true)
     {
         var roles = ThemeRoles.None;
         if (ContainsAny(text, OpeningPhrases)) roles |= ThemeRoles.Opening;
         if (ContainsAny(text, EndingPhrases)) roles |= ThemeRoles.Ending;
         foreach (Match abbreviation in ThemeAbbreviation.Matches(text))
-            roles |= abbreviation.Value.StartsWith("op", StringComparison.OrdinalIgnoreCase) ? ThemeRoles.Opening : ThemeRoles.Ending;
+            if (abbreviation.Index > 0 || includeLeadingAbbreviation)
+                roles |= abbreviation.Value.StartsWith("op", StringComparison.OrdinalIgnoreCase) ? ThemeRoles.Opening : ThemeRoles.Ending;
         return roles;
     }
 
@@ -170,12 +235,29 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
 
         if (!candidate.Names.Any(alias => SameTrackTitle(alias, audio.Name) || SameTrackTitle(alias, audio.OriginalTitle))) return false;
         var artists = audio.Artists.Where(artist => !string.IsNullOrWhiteSpace(artist)).ToArray();
-        if (artists.Length == 0) artists = audio.AlbumArtists.Where(artist => !string.IsNullOrWhiteSpace(artist)).ToArray();
-        if (artists.Length > 0) return candidate.PerformerNames.Any(name => artists.Any(artist => Same(name, artist)));
-        // Untagged tracks need a second match. Accept a known album or a parent folder for the identified series.
+        if (artists.Length > 0) return candidate.PerformerNames.Any(name => artists.Any(artist => SameCredit(name, artist)));
+        if (candidate.PerformerNames.Any(name => audio.AlbumArtists.Any(artist => SameCredit(name, artist)))) return true;
+        // Album-wide credits can describe a different track. For untagged tracks, use the verified work or album.
         if (Same(candidate.Album, audio.Album)) return true;
         var folders = audio.Path?.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries).SkipLast(1).TakeLast(3) ?? [];
-        return candidate.SeriesNames?.Any(series => folders.Any(folder => Same(series, folder))) == true;
+        return candidate.SeriesNames?.Any(series => WithinSeries(audio.Album, series) || folders.Any(folder => WithinSeries(folder, series))) == true;
+    }
+
+    private static bool SameCredit(string name, string local)
+    {
+        if (Same(name, local)) return true;
+        var separator = local.IndexOf(" · ", StringComparison.Ordinal);
+        return separator > 0 && Same(name, local[..separator]);
+    }
+
+    private static bool WithinSeries(string? local, string series)
+    {
+        if (Same(local, series)) return true;
+        if (string.IsNullOrWhiteSpace(local) || string.IsNullOrWhiteSpace(series) || series.Trim().Length < 3) return false;
+        var title = series.Normalize(NormalizationForm.FormKC).Trim();
+        var label = local.Normalize(NormalizationForm.FormKC).Trim();
+        if (label.Length <= title.Length || !label.StartsWith(title, StringComparison.OrdinalIgnoreCase)) return false;
+        return !char.IsLetterOrDigit(label[title.Length]) || title[^1] > 127 && label[title.Length] > 127;
     }
 
     private static bool SameTrackTitle(string title, string? local) => Same(title, local) ||
