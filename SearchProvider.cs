@@ -26,6 +26,9 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
     private static readonly Regex TrackNumber = new(@"^\s*(?:[0-9]{1,3}[.、)_:–-]\s+|\[[0-9]{1,3}\]\s*)", RegexOptions.CultureInvariant);
     private static readonly Regex LeadingThemeTitle = new(@"^(?:what\s+(?:is|are)\s+)?(?:the\s+)?(?:(?:opening|ending)\s+(?:theme|song)|op|ed)\s+(?:of|from|for)\s+(?<title>.+)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex TrailingSeason = new(@"(?:\s*(?:第[0-9一二三四五六七八九十]+[季期](?:前半|後半|后半|上半|下半)?|(?:season|cour|part)\s+[0-9]+)\s*)+$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    // Automatic detection waits for a real pause in typing; an explicit AI prefix needs only a short one.
+    private static readonly TimeSpan AutomaticPause = TimeSpan.FromMilliseconds(900);
+    private static readonly TimeSpan ExplicitPause = TimeSpan.FromMilliseconds(220);
     public string Name => "Media Clue";
     public int Priority => 50;
     public MetadataPluginType Type => MetadataPluginType.SearchProvider;
@@ -43,6 +46,7 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
 
     public async Task<IReadOnlyList<SearchResult>> SearchAsync(SearchProviderQuery query, CancellationToken ct)
     {
+        var started = Stopwatch.GetTimestamp();
         if (Plugin.Instance?.Configuration is not { IsReady: true } config || query.UserId is not { } id || users.GetUserById(id) is not { } user ||
             GetClue(query.SearchTerm, config.AutoDetect) is not { } clue || searches.GetProviders()
                 .FirstOrDefault(x => x is IInternalSearchProvider && x.Name == "Database") is not { } database)
@@ -56,14 +60,30 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
         var request = LogValue(http?.TraceIdentifier);
         var client = LogValue(http?.User.FindFirst("Jellyfin-Client")?.Value);
         var version = LogValue(http?.User.FindFirst("Jellyfin-Version")?.Value);
+        // Search-as-you-type sends every pause as a new clue. Track the latest clue per user and device so partial
+        // clues are skipped and background searches nobody needs any more are stopped.
+        var owner = id.ToString("N") + ":" + LogValue(http?.User.FindFirst("Jellyfin-DeviceId")?.Value);
+        var limit = AiClient.WaitLimit(config);
+        TimeSpan? Remaining()
+        {
+            if (limit is not { } total) return null;
+            var left = total - Stopwatch.GetElapsedTime(started);
+            return left > TimeSpan.Zero ? left : TimeSpan.Zero;
+        }
         var series = themes ? GetSeriesHint(clue) : null;
         Func<CancellationToken, Task<LibraryTrackHint[]>>? findHints = series is { } show
             ? token => FindTrackHintsAsync(database, id, show, token)
             : null;
         BaseItem? ReadVisible(Guid itemId) => library.GetItemById<BaseItem>(itemId, user);
+        ai.NoteSearch(owner, clue);
         try
         {
-            await Task.Delay(220, ct);
+            await Task.Delay(explicitSearch ? ExplicitPause : AutomaticPause, ct);
+            if (!ai.IsLatest(owner, clue))
+            {
+                logger.LogDebug("Media Clue {Search} request {Request}: a newer search from the same device replaced this clue.", reference, request);
+                return [];
+            }
             if (!explicitSearch && await HasExactTitleAsync(database, id, clue, ReadVisible, ct))
             {
                 logger.LogDebug("Media Clue {Search} request {Request}: exact library title took priority.", reference, request);
@@ -71,15 +91,31 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
             }
             logger.LogInformation("Media Clue {Search} request {Request}: {Client} {ClientVersion}, item types {ItemTypes}, limited to library {Scoped}.",
                 reference, request, client, version, string.Join(",", kinds), query.ParentId is { } parentId && parentId != Guid.Empty);
-            var candidates = await ai.ResolveAsync(config, id, clue, ct, reference, request, findHints);
+            if (!themes)
+            {
+                // Well-known works rarely need the web. The library match is the check on the model's answer.
+                var recalled = await RecallAsync(config, clue, owner, Remaining(), reference, request, ct);
+                if (recalled.Length > 0)
+                {
+                    var known = await LookupAsync(database, query, recalled, kinds, ReadVisible, ct);
+                    if (known.Count > 0)
+                    {
+                        var hits = known.Take(Math.Clamp(query.Limit ?? 12, 1, 30)).ToArray();
+                        logger.LogInformation("Media Clue {Search} request {Request}: knowledge pass found {MatchCount} library matches; web search not needed.",
+                            reference, request, hits.Length);
+                        return hits;
+                    }
+                }
+            }
+            var candidates = await ai.ResolveAsync(config, id, clue, owner, Remaining(), ct, reference, request, findHints);
             if (series is not null) candidates = candidates.Select(candidate => candidate with
             {
                 SeriesNames = [.. (candidate.SeriesNames ?? []), series]
             }).ToArray();
             var matchStart = Stopwatch.GetTimestamp();
             var matches = await LookupAsync(database, query, candidates, kinds, ReadVisible, ct);
-            var limit = themes ? Math.Max(1, query.Limit ?? int.MaxValue) : Math.Clamp(query.Limit ?? 12, 1, 30);
-            var results = matches.Take(limit).ToArray();
+            var limitCount = themes ? Math.Max(1, query.Limit ?? int.MaxValue) : Math.Clamp(query.Limit ?? 12, 1, 30);
+            var results = matches.Take(limitCount).ToArray();
             logger.LogInformation("Media Clue {Search} request {Request}: {CandidateCount} accepted AI candidates, {MatchCount} library matches in {Milliseconds:F0} ms.",
                 reference, request, candidates.Length, results.Length, Stopwatch.GetElapsedTime(matchStart).TotalMilliseconds);
             return results;
@@ -98,6 +134,17 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
         {
             logger.LogWarning("Media Clue {Search} request {Request}: search failed ({Type}); using regular Jellyfin search.",
                 reference, request, ex.GetType().Name);
+            return [];
+        }
+    }
+
+    private async Task<Candidate[]> RecallAsync(PluginConfiguration config, string clue, string owner, TimeSpan? wait,
+        string reference, string request, CancellationToken ct)
+    {
+        try { return await ai.RecallAsync(config, clue, owner, wait, ct, reference, request); }
+        catch (MediaClueException ex)
+        {
+            logger.LogDebug("Media Clue {Search} request {Request}: knowledge pass unavailable; using web search. {Reason}", reference, request, ex.EnglishMessage);
             return [];
         }
     }
@@ -229,33 +276,45 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
     private static async Task<List<SearchResult>> LookupAsync(ISearchProvider database, SearchProviderQuery query,
         Candidate[] candidates, BaseItemKind[] kinds, Func<Guid, BaseItem?> readVisible, CancellationToken ct)
     {
-        var results = new List<SearchResult>();
-        var ids = new HashSet<Guid>();
-        for (var i = 0; i < candidates.Length; i++)
-        {
-            var candidate = candidates[i];
-            var kind = candidate.Kind switch { "song" => BaseItemKind.Audio, "series" => BaseItemKind.Series, _ => BaseItemKind.Movie };
-            if (!kinds.Contains(kind)) continue;
-            foreach (var alias in candidate.Names)
+        // Each alias is an independent library query. Run a few at once, then merge in candidate order.
+        var jobs = candidates.Select((candidate, index) => (Candidate: candidate, Index: index, Kind: KindOf(candidate)))
+            .Where(job => kinds.Contains(job.Kind))
+            .SelectMany(job => job.Candidate.Names.Select(alias => (job.Candidate, job.Index, job.Kind, Alias: alias)))
+            .ToArray();
+        var found = new BaseItem[jobs.Length][];
+        await Parallel.ForEachAsync(Enumerable.Range(0, jobs.Length), new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = ct },
+            async (j, token) =>
             {
-                ct.ThrowIfCancellationRequested();
+                var job = jobs[j];
                 var hits = await database.SearchAsync(new SearchProviderQuery
                 {
-                    SearchTerm = alias, UserId = query.UserId, ParentId = query.ParentId,
-                    IncludeItemTypes = [kind], MediaTypes = query.MediaTypes, Limit = 12
-                }, ct);
-                foreach (var hit in hits)
-                {
-                    if (readVisible(hit.ItemId) is not { } item || !Matches(candidate, item)) continue;
-                    if (!ids.Add(hit.ItemId)) continue;
-                    var score = Math.Max(75f, 98f - i);
-                    if (item is Audio audio && Same(candidate.Album, audio.Album)) score += 1f;
-                    results.Add(new SearchResult(hit.ItemId, score));
-                }
+                    SearchTerm = job.Alias, UserId = query.UserId, ParentId = query.ParentId,
+                    IncludeItemTypes = [job.Kind], MediaTypes = query.MediaTypes, Limit = 12
+                }, token);
+                found[j] = hits.Select(hit => readVisible(hit.ItemId)).OfType<BaseItem>()
+                    .Where(item => Matches(job.Candidate, item)).ToArray();
+            });
+        var results = new List<SearchResult>();
+        var ids = new HashSet<Guid>();
+        for (var j = 0; j < jobs.Length; j++)
+        {
+            foreach (var item in found[j])
+            {
+                if (!ids.Add(item.Id)) continue;
+                var score = Math.Max(75f, 98f - jobs[j].Index);
+                if (item is Audio audio && Same(jobs[j].Candidate.Album, audio.Album)) score += 1f;
+                results.Add(new SearchResult(item.Id, score));
             }
         }
         return results;
     }
+
+    private static BaseItemKind KindOf(Candidate candidate) => candidate.Kind switch
+    {
+        "song" => BaseItemKind.Audio,
+        "series" => BaseItemKind.Series,
+        _ => BaseItemKind.Movie
+    };
 
     internal static bool Matches(Candidate candidate, BaseItem item)
     {
