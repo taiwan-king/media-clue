@@ -68,7 +68,10 @@ jobs:
           version=$(cat dist/version.txt)
           export plugin_dir="$testdir/config/plugins/MediaClue_$version.0"
           mkdir -p "$plugin_dir" "$testdir/library/Media Clue Orbit Fixture (2015)"
-          touch "$testdir/library/Media Clue Orbit Fixture (2015)/Media Clue Orbit Fixture (2015).disc"
+          chmod 755 "$testdir"
+          if ! command -v ffmpeg >/dev/null; then sudo apt-get install -y -qq ffmpeg; fi
+          ffmpeg -hide_banner -loglevel error -f lavfi -i color=black:s=64x64:d=1 -c:v libx264 -threads 1 -pix_fmt yuv420p \
+            "$testdir/library/Media Clue Orbit Fixture (2015)/Media Clue Orbit Fixture (2015).mp4"
           printf '%s' '<movie><title>Media Clue Orbit Fixture</title><year>2015</year></movie>' > "$testdir/library/Media Clue Orbit Fixture (2015)/movie.nfo"
           unzip -q "dist/MediaClue_$version.zip" -d "$plugin_dir"
           python3 - <<'PY'
