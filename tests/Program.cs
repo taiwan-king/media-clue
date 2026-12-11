@@ -70,14 +70,40 @@ using var catalog = Response("completed", JsonSerializer.Serialize(new
     candidates = Enumerable.Range(1, 11).Select(i => new
     {
         kind = "song", title = i == 11 ? "Broadcast <Live>" : $"Signal {i}", artist = "Hoshino Test",
-        season = (i - 1) / 4 + 1, role = "ed"
+        season = (i - 1) / 4 + 1, role = "ed", credit = "エンディングテーマ", sourceUrl = "https://example.org/ending"
     }).ToArray()
 }));
-var themes = AiClient.ParseResponse(catalog.RootElement, themes: true);
+var themes = AiClient.ParseResponse(catalog.RootElement, scope: ThemeRoles.Ending);
 Check(themes.Length == 11 && themes[10].Season == 3 && themes[0].SeriesNames?.Single() == "Orbit Signal", "Keep every verified theme and its season.");
 var notice = DeviceMessages.DescribeCandidates(themes.Select((theme, i) => new SongNotice(theme, i == 0)).ToArray(), "zh-Hant", true, web: true);
 Check(notice.Contains("已收錄") && notice.Contains("未配對") && notice.Contains("第 3 季") && notice.Contains("Broadcast") &&
     notice.Contains("<br>") && !notice.Contains("<Live>"), "Display the full list and per-song status without markup from search results.");
+Check(SearchProvider.GetThemeRoles("無職轉生 ED?") == ThemeRoles.Ending &&
+    SearchProvider.GetThemeRoles("無職轉生 OP 和 ED?") == ThemeRoles.Both, "Recognize and preserve the requested role.");
+(string Title, int Season)[] knownEndings =
+[
+    ("オンリー", 1), ("風と行く道", 1), ("Clover", 2), ("ムスビメ", 2), ("花咲み", 2),
+    ("守りたいもの", 2), ("ツバサ", 2), ("かげくらべの唄", 2), ("祈り、終われば", 3), ("一縷", 3)
+];
+(string Title, int Season)[] wrongRole = [("旅人の唄", 1), ("spiral", 2), ("決意の唄", 3)];
+var mixedRoles = knownEndings.Select(song => new Candidate("song", song.Title, [], null, "Test performer", null,
+        Season: song.Season, Role: "ed", SourceUrl: "https://example.org/ending", Credit: "ED"))
+    .Concat(wrongRole.Select(song => new Candidate("song", song.Title, [], null, "Test performer", null,
+        Season: song.Season, Role: "op", SourceUrl: "https://example.org/opening", Credit: "OP")))
+    .Append(new Candidate("song", "Opening with wrong role label", [], null, "Test performer", null,
+        Season: 1, Role: "ed", SourceUrl: "https://example.org/opening", Credit: "オープニングテーマ"))
+    .ToArray();
+var audits = knownEndings.GroupBy(song => song.Season).Select(group => new
+{
+    season = group.Key, role = "ed", creditedCount = group.Count(), complete = true, sourceUrl = "https://example.org/ending"
+}).ToArray();
+using var mixed = Response("completed", JsonSerializer.Serialize(new { candidates = mixedRoles, coverage = audits }, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+var endings = AiClient.ParseResponse(mixed.RootElement, scope: ThemeRoles.Ending);
+Check(endings.Select(song => song.Title).SequenceEqual(knownEndings.Select(song => song.Title)) &&
+    endings.All(song => !song.CoverageIncomplete), "Keep ten ending themes across three seasons and exclude opening credits.");
+using var partial = Response("completed", JsonSerializer.Serialize(new { candidates = mixedRoles.Skip(1).ToArray(), coverage = audits }, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+Check(AiClient.ParseResponse(partial.RootElement, scope: ThemeRoles.Ending).All(song => song.CoverageIncomplete),
+    "Flag audited season counts that do not match the returned list.");
 static MemoryStream Events(params object[] events) => new(Encoding.UTF8.GetBytes(
     string.Concat(events.Select(value => "data: " + JsonSerializer.Serialize(value) + "\r\n\r\n"))));
 
