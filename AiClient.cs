@@ -708,7 +708,8 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
         }
         catch (MediaClueException ex)
         {
-            logger.LogWarning("Media Clue {Search} request {Request}: AI web search failed. {Reason}", reference, request, ex.EnglishMessage);
+            logger.LogWarning("Media Clue {Search} request {Request}: AI web search failed. {Reason} {Detail}", reference, request, ex.EnglishMessage,
+            ex.InnerException?.Message ?? string.Empty);
             throw;
         }
         finally
