@@ -107,6 +107,28 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
                     }
                 }
             }
+            if (themes && findHints is not null && series is not null && !ai.HasOutcome(config, id, clue, findHints))
+            {
+                // Start the complete, web-verified search now and classify the related library recordings meanwhile.
+                // The verified list replaces this quick answer on the next search for the clue.
+                ai.Prefetch(config, id, clue, owner, reference, request, findHints);
+                var quick = await RecallThemesAsync(config, id, clue, owner, Remaining(), reference, request, findHints, ct);
+                if (quick.Length > 0)
+                {
+                    var labeled = quick.Select(candidate => candidate with
+                    {
+                        SeriesNames = [.. (candidate.SeriesNames ?? []), series]
+                    }).ToArray();
+                    var known = await LookupAsync(database, query, labeled, kinds, ReadVisible, ct);
+                    if (known.Count > 0)
+                    {
+                        var hits = known.Take(Math.Max(1, query.Limit ?? int.MaxValue)).ToArray();
+                        logger.LogInformation("Media Clue {Search} request {Request}: quick theme pass found {MatchCount} library matches; full verification continues in the background.",
+                            reference, request, hits.Length);
+                        return hits;
+                    }
+                }
+            }
             var candidates = await ai.ResolveAsync(config, id, clue, owner, Remaining(), ct, reference, request, findHints);
             if (series is not null) candidates = candidates.Select(candidate => candidate with
             {
@@ -145,6 +167,17 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
         catch (MediaClueException ex)
         {
             logger.LogDebug("Media Clue {Search} request {Request}: knowledge pass unavailable; using web search. {Reason}", reference, request, ex.EnglishMessage);
+            return [];
+        }
+    }
+
+    private async Task<Candidate[]> RecallThemesAsync(PluginConfiguration config, Guid userId, string clue, string owner, TimeSpan? wait,
+        string reference, string request, Func<CancellationToken, Task<LibraryTrackHint[]>> findHints, CancellationToken ct)
+    {
+        try { return await ai.RecallThemesAsync(config, userId, clue, owner, wait, ct, reference, request, findHints); }
+        catch (MediaClueException ex)
+        {
+            logger.LogDebug("Media Clue {Search} request {Request}: quick theme pass unavailable; waiting for web verification. {Reason}", reference, request, ex.EnglishMessage);
             return [];
         }
     }
