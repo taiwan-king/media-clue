@@ -214,6 +214,33 @@ afterClear.Clear();
 afterClear.Flush();
 Check(new OutcomeStore(clearPath).Get("right") is null, "Clear all saved outcomes.");
 
+var emptyPath = Path.Combine(Path.GetTempPath(), "media-clue-" + Guid.NewGuid().ToString("N"), "ai-outcomes.json");
+var emptyStore = new OutcomeStore(emptyPath);
+emptyStore.Put("empty", [], "clue-empty");
+emptyStore.Flush();
+Check(new OutcomeStore(emptyPath).GetEntry("empty") is null, "Ignore saved empty answers so the clue is asked again.");
+Check(AiClient.EmptyLifetime <= TimeSpan.FromMinutes(15), "Let empty answers expire within minutes.");
+
+Check(SearchProvider.ReadSeasonRequest("無職轉生 第二季 OP") == new SearchProvider.SeasonRequest(2, null), "Read a season written in Chinese numerals.");
+Check(SearchProvider.ReadSeasonRequest("刀劍神域 S3 OP").Season == 3, "Read a season written as S3.");
+Check(SearchProvider.ReadSeasonRequest("Orbit Signal season 2 opening").Season == 2, "Read a season written in English.");
+Check(SearchProvider.ReadSeasonRequest("某作品 第十二季 ED").Season == 12, "Read a two-digit Chinese season.");
+Check(SearchProvider.ReadSeasonRequest("亂世千金 第一季下半 ED") == new SearchProvider.SeasonRequest(1, 2), "Read the second half of a season.");
+Check(SearchProvider.ReadSeasonRequest("刀劍神域OP2") == default, "Keep an opening number apart from a season.");
+var seasonal = new[]
+{
+    new Candidate("song", "First", [], null, null, null, Season: 1),
+    new Candidate("song", "Second", [], null, null, null, Season: 2, Cour: 1),
+    new Candidate("song", "Second later", [], null, null, null, Season: 2, Cour: 2),
+    new Candidate("song", "Unknown", [], null, null, null),
+};
+Check(SearchProvider.KeepRequestedSeason(seasonal, new(2, null)).Select(c => c.Title).SequenceEqual(["Second", "Second later"]),
+    "Keep only songs of the requested season.");
+Check(SearchProvider.KeepRequestedSeason(seasonal, new(2, 2)).Single().Title == "Second later", "Keep only songs of the requested half.");
+Check(SearchProvider.KeepRequestedSeason(seasonal, default).Length == 4, "Keep every song when no season is named.");
+var unlabeled = new[] { new Candidate("song", "Plain", [], null, null, null) };
+Check(SearchProvider.KeepRequestedSeason(unlabeled, new(2, null)).Length == 1, "Keep songs when the source does not split seasons.");
+
 var tuning = new { model = "m", tools = new[] { new { type = "web_search" } } };
 var tuned = AiClient.Shape(new PluginConfiguration { ReasoningEffort = "low", SearchContextSize = "low" }, "responses", tuning).ToJsonString();
 Check(tuned.Contains("\"reasoning\":{\"effort\":\"low\"}") && tuned.Contains("\"search_context_size\":\"low\""), "Send optional provider tuning.");
