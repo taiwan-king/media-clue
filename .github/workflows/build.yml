@@ -47,11 +47,11 @@ jobs:
               archive.write('dist/thumb.png', 'thumb.png')
               archive.write('LICENSE', 'LICENSE')
           manifest = [{'guid': 'f5d0e88c-167d-4ce5-bbc9-d37be3ad22af', 'name': 'Media Clue',
-              'description': '自然語句網搜辨認電影、影集和歌曲，並核對 Jellyfin 館藏。',
-              'overview': '媒體線索 · AI 網搜與館藏搜尋', 'owner': os.environ['GITHUB_REPOSITORY_OWNER'],
+              'description': 'Identify movies, series, and songs by searching the web and matching your library. / 上網辨認電影、影集與歌曲，再核對 Jellyfin 館藏。',
+              'overview': 'AI web search for your library / 媒體線索：AI 網搜與館藏搜尋', 'owner': os.environ['GITHUB_REPOSITORY_OWNER'],
               'category': 'General', 'imageUrl': base + 'thumb.png', 'versions': [
                   {'version': version + '.0', 'targetAbi': abi, 'checksum': hashlib.md5(file.read_bytes()).hexdigest(),
-                   'changelog': 'AI 網搜辨認、模型設定、原生館藏搜尋與支援裝置的提示。',
+                   'changelog': 'Natural theme-song clues, original artist matching, and English and Chinese settings. / 可直接詢問片頭曲，改善歌曲比對，並新增英語、繁中和簡中介面。',
                    'sourceUrl': base + file.name,
                    'timestamp': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}]}]
           Path('dist/manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + chr(10), encoding='utf-8')
@@ -67,11 +67,15 @@ jobs:
           testdir=$(mktemp -d)
           version=$(cat dist/version.txt)
           export plugin_dir="$testdir/config/plugins/MediaClue_$version.0"
-          mkdir -p "$plugin_dir" "$testdir/library/Media Clue Orbit Fixture (2015)"
+          mkdir -p "$plugin_dir" "$testdir/library/Media Clue Orbit Fixture (2015)" "$testdir/music"
           chmod 755 "$testdir"
           if ! command -v ffmpeg >/dev/null; then sudo apt-get install -y -qq ffmpeg; fi
           ffmpeg -hide_banner -loglevel error -f lavfi -i color=black:s=64x64:d=1 -c:v libx264 -threads 1 -pix_fmt yuv420p \
             "$testdir/library/Media Clue Orbit Fixture (2015)/Media Clue Orbit Fixture (2015).mp4"
+          ffmpeg -hide_banner -loglevel error -f lavfi -i anullsrc=r=44100:cl=stereo -t 1 -c:a libmp3lame \
+            -metadata title='Media Clue Signal Fixture' -metadata artist='星野テスト' -metadata album='Original single' "$testdir/music/original.mp3"
+          ffmpeg -hide_banner -loglevel error -f lavfi -i anullsrc=r=44100:cl=stereo -t 1 -c:a libmp3lame \
+            -metadata title='Media Clue Signal Fixture' -metadata artist='Another performer' -metadata album='Other album' "$testdir/music/cover.mp3"
           printf '%s' '<movie><title>Media Clue Orbit Fixture</title><year>2015</year></movie>' > "$testdir/library/Media Clue Orbit Fixture (2015)/movie.nfo"
           unzip -q "dist/MediaClue_$version.zip" -d "$plugin_dir"
           python3 - <<'PY'
@@ -84,7 +88,7 @@ jobs:
           Path(os.environ['plugin_dir'], 'meta.json').write_text(json.dumps(meta), encoding='utf-8')
           PY
           trap 'docker logs media-clue-ci 2>&1 | tail -80 || true; docker stop media-clue-ci >/dev/null 2>&1 || true' EXIT
-          docker run --detach --rm --name media-clue-ci --network host -v "$testdir/config:/config" -v "$testdir/library:/media:ro" "jellyfin/jellyfin:12.4.20261026-211555"
+          docker run --detach --rm --name media-clue-ci --network host -v "$testdir/config:/config" -v "$testdir/library:/media:ro" -v "$testdir/music:/music:ro" "jellyfin/jellyfin:12.4.20261026-211555"
           python3 tests/server_smoke.py
       - uses: actions/upload-artifact@v7
         with:
