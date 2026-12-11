@@ -78,7 +78,11 @@ class FakeSearch(BaseHTTPRequestHandler):
         if clue == 'simulate unavailable AI':
             self.reply({'error': 'Fixture unavailable'}, 503)
             return
-        if clue == SONG_CLUE:
+        if clue == 'smoke trace filter candidate':
+            candidates = [{'kind': 'movie', 'title': ''}]
+        elif clue == 'smoke trace unmatched candidate':
+            candidates = [{'kind': 'movie', 'title': 'Absent diagnostic fixture', 'year': 2015}]
+        elif clue == SONG_CLUE:
             candidates = [{'kind': 'song', 'title': SONG_TITLE, 'artist': 'Hoshino Test',
                            'artistAliases': ['星野テスト'], 'album': 'Anime soundtrack', 'season': 'Season 1', 'role': 'op',
                            'credit': 'OP', 'sourceUrl': 'https://example.org/opening'}]
@@ -208,6 +212,10 @@ def main():
         for phrase in ['AI simulate unavailable AI', 'AI Simulate unavailable AI?']:
             request('/Items?' + urlencode({**base, 'searchTerm': phrase}), headers=headers)
         assert FakeSearch.received_clues.count('simulate unavailable AI') == 1 and 'Simulate unavailable AI?' not in FakeSearch.received_clues
+        for clue in ['smoke trace filter candidate', 'smoke trace unmatched candidate']:
+            result = request('/Items?' + urlencode({**base, 'searchTerm': 'AI ' + clue}), headers=headers)
+            assert not field(result, 'Items'), result
+            assert FakeSearch.received_clues.count(clue) == 1, FakeSearch.received_clues
         print('Verified the packaged plugin, native search results, and one upstream call per clue including failures.', flush=True)
         fake.shutdown()
 
