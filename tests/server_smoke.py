@@ -206,6 +206,21 @@ def main():
         prefixed = request('/Items?' + urlencode({**base, 'searchTerm': '?astronaut stranded on Mars growing potatoes'}), headers=headers)
         assert any(field(item, 'Id') == field(known, 'Id') for item in field(prefixed, 'Items')), prefixed
         assert len(FakeSearch.received_clues) + len(FakeSearch.received_recalls) == calls, 'A ? prefix did not reuse the same clue.'
+        # An explicit request answered from the model's memory is verified on the web in the background,
+        # and the verified answer is used from then on.
+        explicit = request('/Items?' + urlencode({**base, 'searchTerm': '?' + RECALL_CLUE}), headers=headers)
+        assert any(field(item, 'Id') == field(known, 'Id') for item in field(explicit, 'Items')), explicit
+        for _ in range(60):
+            if RECALL_CLUE in FakeSearch.received_clues:
+                break
+            time.sleep(0.5)
+        assert RECALL_CLUE in FakeSearch.received_clues, 'An explicit request was not verified on the web.'
+        time.sleep(1)
+        recalls_seen = len(FakeSearch.received_recalls)
+        verified = request('/Items?' + urlencode({**base, 'searchTerm': 'AI ' + RECALL_CLUE}), headers=headers)
+        assert any(field(item, 'Id') == field(known, 'Id') for item in field(verified, 'Items')), verified
+        assert FakeSearch.received_clues.count(RECALL_CLUE) == 1 and len(FakeSearch.received_recalls) == recalls_seen, \
+            'The verified answer was not reused.'
         song_result = request('/Items?' + urlencode({**songs, 'searchTerm': SONG_CLUE}), headers=headers)
         assert {field(item, 'Id') for item in field(song_result, 'Items')} == {paths['/music/original.mp3']}, song_result
         again = request('/Items?' + urlencode({**songs, 'searchTerm': 'AI ' + SONG_CLUE + '?'}), headers=headers)
@@ -253,10 +268,8 @@ def main():
             assert not field(result, 'Items'), result
             assert FakeSearch.received_clues.count(clue) == 1, FakeSearch.received_clues
         recent = request('/MediaClue/Recent', headers=headers)
-        routes = {}
-        for row in reversed(recent):
-            routes[field(row, 'Clue')] = field(row, 'Route')
-        assert routes.get(RECALL_CLUE) == 'knowledge' and routes.get(QUICK_THEME_CLUE) == 'quick', routes
+        routes = {(field(row, 'Clue'), field(row, 'Route')) for row in recent}
+        assert {(RECALL_CLUE, 'knowledge'), (RECALL_CLUE, 'web'), (QUICK_THEME_CLUE, 'quick')} <= routes, routes
         assert any(field(row, 'Route') == 'error' for row in recent), routes
         recalls_before = sum(1 for raw in FakeSearch.received_recalls if RECALL_CLUE in raw)
         forgotten = request('/MediaClue/Forget', {'Clue': RECALL_CLUE}, headers=headers)
