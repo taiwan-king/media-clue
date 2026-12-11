@@ -28,11 +28,7 @@ Jellyfin 的網址和原本的 App 可繼續使用。插件執行所需的 AI AP
 
 設定頁依 Jellyfin 的介面語言顯示英文、繁體中文或簡體中文，其他介面語言會顯示英文。
 
-一般片名搜尋走原有流程。網搜服務逾時或回應不支援網搜時，原有的搜尋結果仍可使用。OP 或 ED 網搜會按季列出查證到的歌曲。已配對的曲目會出現在原生搜尋結果。開啟搜尋彈窗的帳號可另行查看歌手及館藏狀態。網搜預設不限時，選填的時間上限以秒為單位，0 表示不限。同一線索重讀會沿用已處理的結果。
-
-### 個人搜尋彈窗
-
-每個 Jellyfin 帳號的搜尋彈窗預設關閉。要切換，在支援裝置訊息的 App 搜尋 `媒體線索設定`，依提示輸入一次性的 `媒體線索提示 123456` 指令，使用畫面提供的六位數字。設定會套用到同一帳號。若短時間內要再開啟設定，搜尋 `媒體線索設定!`。管理員可在插件設定控制伺服器是否允許帳號使用彈窗。
+一般片名搜尋走原有流程。網搜服務逾時或回應不支援網搜時，原有的搜尋結果仍可使用。OP 或 ED 網搜會查證各季歌曲，再把館藏中配對成功的曲目放進原生搜尋結果。網搜預設不限時，選填的時間上限以秒為單位，0 表示不限。同一線索重讀會沿用已處理的結果。
 
 ## 資料流向
 
@@ -46,9 +42,7 @@ GitHub Actions 負責編譯、檢查與封裝。每次主分支更新會產生�
 
 1. Add the [repository URL above](#安裝) in your Jellyfin dashboard. Open the plugin catalog, install **Media Clue**, and restart when prompted. Use the same repository URL for future updates.
 2. In the plugin settings, enter the AI API base URL and key. Load the model list or enter a model ID. Select **Test web search**. After the test succeeds, enable AI web search and save.
-3. Use a clue in Jellyfin search such as `opening theme for Orbit Signal` or `Orbit Signal OP`. Start with `AI ` or `AI:` to explicitly request a web search. Automatic detection recognizes questions and theme-song clues and gives exact library titles priority. Matching items appear in native results. Theme searches list verified songs by season, with credited performers and library status. Opted-in accounts can see the list in a dismissible dialog in Jellyfin Web. Matches appear in native search. Web search has no time limit by default. You can optionally set one in seconds, using 0 for unlimited. Reloading the same search reuses its outcome.
-
-Search popups are off by default for each Jellyfin account. To change your preference, search for `Media Clue settings` in an app that supports device messages. Follow the one-time `Media Clue popup 123456` command using the displayed six-digit code. The preference follows your account. To reopen the control right away, search for `Media Clue settings!`. Administrators can decide whether accounts on the server may opt in.
+3. Use a clue in Jellyfin search such as `opening theme for Orbit Signal` or `Orbit Signal OP`. Start with `AI ` or `AI:` to explicitly request a web search. Automatic detection recognizes questions and theme-song clues and gives exact library titles priority. Theme searches verify opening or ending songs across aired seasons and show matching library tracks in native results. Web search has no time limit by default. You can optionally set one in seconds, using 0 for unlimited. Reloading the same search reuses its outcome.
 
 The AI provider must offer a Responses API with the `web_search` tool. The settings page follows Jellyfin’s display language for English, Traditional Chinese, and Simplified Chinese. Other interface languages use English.
 
