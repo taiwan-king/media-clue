@@ -36,6 +36,8 @@ Jellyfin 的網址和原本的 App 可繼續使用。AI API 需提供支援 `web
 
 AI 金鑰由管理員在伺服器的插件設定儲存，設定頁只顯示是否已儲存。
 
+排查搜尋時，可在 Jellyfin 的伺服器日誌用 Media Clue 查詢識別碼核對 App、請求範圍、網搜開始或快取、候選數、館藏命中數與取消狀態。插件的這些日誌欄位不含輸入文字、館藏曲名、使用者名稱或金鑰。
+
 ## 建置與發行
 
 GitHub Actions 負責編譯、檢查與封裝。每次主分支更新會產生可供測試的 ZIP 與清單。維護者可在確認測試結果後手動執行發行工作流程。
@@ -49,3 +51,5 @@ GitHub Actions 負責編譯、檢查與封裝。每次主分支更新會產生�
 The AI provider must offer a Responses API with the `web_search` tool. The settings page follows Jellyfin’s display language for English, Traditional Chinese, and Simplified Chinese. Other interface languages use English.
 
 For an OP or ED clue with a recognizable series title, Media Clue first finds related albums visible to the current user. It sends up to 16 track names, artist credits, and album names with the clue to the configured AI provider. The provider verifies theme roles and localized release names from public sources. Jellyfin checks the actual matches using the current user’s permissions. Search within a TV library returns series and episodes. Use **Retry with global search** or search within a music library to find songs. The key is saved in the server’s plugin settings.
+
+For troubleshooting, use the Media Clue search reference in Jellyfin’s server log to correlate the app, search scope, start or reuse of web search, candidate and library match counts, and canceled requests. These plugin log fields omit search text, library titles, usernames, and credentials.
