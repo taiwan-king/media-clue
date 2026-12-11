@@ -55,7 +55,7 @@ jobs:
               'overview': 'AI web search for your library / 媒體線索：AI 網搜與館藏搜尋', 'owner': os.environ['GITHUB_REPOSITORY_OWNER'],
               'category': 'General', 'imageUrl': base + 'thumb.png', 'versions': [
                   {'version': version + '.0', 'targetAbi': abi, 'checksum': hashlib.md5(file.read_bytes()).hexdigest(),
-                   'changelog': 'Verify localized soundtrack titles and performer credits against related library tracks in one web search. / 使用一次網搜核對相關館藏的各語言曲名與歌手署名。',
+                   'changelog': 'Trace AI search, cached outcomes, candidate validation and library matches in the server log. / 伺服器日誌可追查 AI 網搜、快取、候選驗證與館藏命中。',
                    'sourceUrl': base + file.name,
                    'timestamp': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}]}]
           Path('dist/manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + chr(10), encoding='utf-8')
@@ -103,6 +103,17 @@ jobs:
           trap 'docker logs media-clue-ci 2>&1 | tail -80 || true; docker stop media-clue-ci >/dev/null 2>&1 || true' EXIT
           docker run --detach --rm --name media-clue-ci --network host -v "$testdir/config:/config" -v "$testdir/library:/media:ro" -v "$testdir/music:/music:ro" "jellyfin/jellyfin:12.4.20261026-211555"
           python3 tests/server_smoke.py
+          trace=$(docker logs media-clue-ci 2>&1 | grep -F 'MediaClue.')
+          grep -Fq 'Media Clue CI 0.1, item types' <<<"$trace"
+          grep -Fq 'used cached AI outcome' <<<"$trace"
+          grep -Fq 'Reported 1 AI candidates, accepted 0.' <<<"$trace"
+          grep -Fq '0 accepted AI candidates, 0 library matches' <<<"$trace"
+          grep -Fq '1 accepted AI candidates, 0 library matches' <<<"$trace"
+          grep -Fq 'AI web search failed.' <<<"$trace"
+          if grep -Eq 'smoke trace filter candidate|smoke trace unmatched candidate|Absent diagnostic fixture' <<<"$trace"; then
+            echo 'A plugin log contains raw search or catalog text.' >&2
+            exit 1
+          fi
       - uses: actions/upload-artifact@v7
         with:
           name: media-clue-installation-package

@@ -6,6 +6,7 @@ using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Audio;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Configuration;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
 
 namespace MediaClue;
@@ -14,7 +15,7 @@ namespace MediaClue;
 internal enum ThemeRoles { None = 0, Opening = 1, Ending = 2, Both = Opening | Ending }
 
 public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibraryManager library,
-    IUserManager users, ILogger<SearchProvider> logger) : IInternalSearchProvider
+    IUserManager users, IHttpContextAccessor requests, ILogger<SearchProvider> logger) : IInternalSearchProvider
 {
     private static readonly BaseItemKind[] Supported = [BaseItemKind.Movie, BaseItemKind.Series, BaseItemKind.Audio];
     private static readonly string[] CluePhrases = ["哪部", "哪首", "哪一部", "哪一首", "哪齣", "有一部", "有首", "有一首", "劇情是", "歌詞有", "有部電影", "有一齣", "what movie", "what song", "which movie", "which song", "film where", "movie where", "song that", "的片頭曲", "的片尾曲", "的主題曲", "的插曲", "的片头曲", "的主题曲", "剧情是", "歌词有", "opening theme for", "opening theme of", "ending theme for", "ending theme of", "theme song for", "theme song from"];
@@ -29,9 +30,16 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
     public int Priority => 50;
     public MetadataPluginType Type => MetadataPluginType.SearchProvider;
 
-    public bool CanSearch(SearchProviderQuery query) => Plugin.Instance?.Configuration is { IsReady: true } config &&
-        query.UserId is { } id && id != Guid.Empty && GetClue(query.SearchTerm, config.AutoDetect) is { } clue &&
-        EligibleKinds(query, IsThemeClue(clue)).Length > 0;
+    public bool CanSearch(SearchProviderQuery query)
+    {
+        if (Plugin.Instance?.Configuration is not { IsReady: true } config || query.UserId is not { } id ||
+            id == Guid.Empty || GetClue(query.SearchTerm, config.AutoDetect) is not { } clue) return false;
+        if (EligibleKinds(query, IsThemeClue(clue)).Length > 0) return true;
+        if (logger.IsEnabled(LogLevel.Debug))
+            logger.LogDebug("Media Clue {Search} request {Request}: search scope excludes the eligible item types.",
+                AiClient.LogReference(id, clue), LogValue(requests.HttpContext?.TraceIdentifier));
+        return false;
+    }
 
     public async Task<IReadOnlyList<SearchResult>> SearchAsync(SearchProviderQuery query, CancellationToken ct)
     {
@@ -43,6 +51,11 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
         var themes = IsThemeClue(clue);
         var kinds = EligibleKinds(query, themes);
         if (kinds.Length == 0) return [];
+        var reference = AiClient.LogReference(id, clue);
+        var http = requests.HttpContext;
+        var request = LogValue(http?.TraceIdentifier);
+        var client = LogValue(http?.User.FindFirst("Jellyfin-Client")?.Value);
+        var version = LogValue(http?.User.FindFirst("Jellyfin-Version")?.Value);
         var series = themes ? GetSeriesHint(clue) : null;
         Func<CancellationToken, Task<LibraryTrackHint[]>>? findHints = series is { } show
             ? token => FindTrackHintsAsync(database, id, show, token)
@@ -51,31 +64,47 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
         try
         {
             await Task.Delay(220, ct);
-            if (!explicitSearch && await HasExactTitleAsync(database, id, clue, ReadVisible, ct)) return [];
-            var candidates = await ai.ResolveAsync(config, id, clue, ct, findHints);
+            if (!explicitSearch && await HasExactTitleAsync(database, id, clue, ReadVisible, ct))
+            {
+                logger.LogDebug("Media Clue {Search} request {Request}: exact library title took priority.", reference, request);
+                return [];
+            }
+            logger.LogInformation("Media Clue {Search} request {Request}: {Client} {ClientVersion}, item types {ItemTypes}, limited to library {Scoped}.",
+                reference, request, client, version, string.Join(",", kinds), query.ParentId is { } parentId && parentId != Guid.Empty);
+            var candidates = await ai.ResolveAsync(config, id, clue, ct, reference, request, findHints);
             if (series is not null) candidates = candidates.Select(candidate => candidate with
             {
                 SeriesNames = [.. (candidate.SeriesNames ?? []), series]
             }).ToArray();
             var matchStart = Stopwatch.GetTimestamp();
             var matches = await LookupAsync(database, query, candidates, kinds, ReadVisible, ct);
-            if (themes) logger.LogInformation("Media Clue matched {Count} native items in {Milliseconds:F0} ms after web search.",
-                matches.Count, Stopwatch.GetElapsedTime(matchStart).TotalMilliseconds);
             var limit = themes ? Math.Max(1, query.Limit ?? int.MaxValue) : Math.Clamp(query.Limit ?? 12, 1, 30);
-            return matches.Take(limit).ToArray();
+            var results = matches.Take(limit).ToArray();
+            logger.LogInformation("Media Clue {Search} request {Request}: {CandidateCount} accepted AI candidates, {MatchCount} library matches in {Milliseconds:F0} ms.",
+                reference, request, candidates.Length, results.Length, Stopwatch.GetElapsedTime(matchStart).TotalMilliseconds);
+            return results;
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested) { return []; }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            logger.LogInformation("Media Clue {Search} request {Request}: search request canceled before returning results.", reference, request);
+            return [];
+        }
         catch (MediaClueException ex)
         {
-            logger.LogDebug("Media Clue skipped web search results: {Reason}", ex.Message);
+            logger.LogInformation("Media Clue {Search} request {Request}: could not return AI results. {Reason}", reference, request, ex.EnglishMessage);
             return [];
         }
         catch (Exception ex)
         {
-            logger.LogWarning("Media Clue search failed ({Type}); using regular Jellyfin search.", ex.GetType().Name);
+            logger.LogWarning("Media Clue {Search} request {Request}: search failed ({Type}); using regular Jellyfin search.",
+                reference, request, ex.GetType().Name);
             return [];
         }
     }
+
+    private static string LogValue(string? value) => string.IsNullOrWhiteSpace(value)
+        ? "unknown"
+        : new string(value.Where(c => !char.IsControl(c)).Take(80).ToArray());
 
     internal static string? GetSeriesHint(string clue)
     {
