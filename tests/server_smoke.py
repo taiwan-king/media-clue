@@ -48,7 +48,16 @@ class FakeSearch(BaseHTTPRequestHandler):
         self.reply({'data': [{'id': 'mock-web-model'}]})
 
     def do_POST(self):
-        content = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        if self.headers.get('Transfer-Encoding', '').lower() == 'chunked':
+            chunks = []
+            while size := int(self.rfile.readline().split(b';', 1)[0], 16):
+                chunks.append(self.rfile.read(size))
+                self.rfile.read(2)
+            self.rfile.readline()
+            body = b''.join(chunks)
+        else:
+            body = self.rfile.read(int(self.headers.get('Content-Length', '0')))
+        content = json.loads(body)
         if self.path != '/v1/responses' or self.headers.get('Authorization') != 'Bearer ' + MOCK_KEY or content.get('model') != 'mock-web-model' or content.get('tools') != [{'type': 'web_search'}] or content.get('tool_choice') != 'required':
             self.reply({'error': 'Unexpected web search request'}, 400)
             return
@@ -59,7 +68,7 @@ class FakeSearch(BaseHTTPRequestHandler):
 def wait_for_server():
     for _ in range(45):
         try:
-            request('/System/Info/Public')
+            request('/Startup/User', headers=AUTH)
             return
         except (RuntimeError, URLError):
             time.sleep(2)
@@ -70,7 +79,6 @@ def main():
     with ThreadingHTTPServer(('127.0.0.1', 0), FakeSearch) as fake:
         threading.Thread(target=fake.serve_forever, daemon=True).start()
         wait_for_server()
-        request('/Startup/User')
         request('/Startup/User', {'name': 'SmokeAdmin', 'password': 'Generated-for-CI-only!'}, AUTH)
         request('/Startup/Complete', {}, AUTH)
         auth = request('/Users/AuthenticateByName', {'Username': 'SmokeAdmin', 'Pw': 'Generated-for-CI-only!'}, AUTH)
