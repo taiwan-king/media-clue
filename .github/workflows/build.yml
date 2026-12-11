@@ -93,7 +93,9 @@ jobs:
           PY
           trap 'docker logs media-clue-ci 2>&1 | tail -80 || true; docker stop media-clue-ci >/dev/null 2>&1 || true' EXIT
           docker run --detach --rm --name media-clue-ci --network host -v "$testdir/config:/config" -v "$testdir/library:/media:ro" -v "$testdir/music:/music:ro" "jellyfin/jellyfin:12.4.20261026-211555"
-          python3 tests/server_smoke.py
+          python3 -m venv "$testdir/venv"
+          "$testdir/venv/bin/python" -m pip install --quiet websocket-client==1.8.0
+          "$testdir/venv/bin/python" tests/server_smoke.py
       - uses: actions/upload-artifact@v7
         with:
           name: media-clue-installation-package
