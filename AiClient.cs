@@ -51,15 +51,13 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
     private const string GeneralInstructions = "\nReturn at most three corroborated candidates, ranked by evidence.";
     private const string ThemeInstructions = """
 
-        Resolve the canonical title and enumerate all aired seasons, including split cours. For each in-scope season,
-        search the original-language series title, season, and the exact credited role. For endings use the term
-        エンディングテーマ; for openings use オープニングテーマ. Check official role-specific music sections, complete
-        theme collections and episode-specific special themes. Reconcile the track count of any official complete
-        collection with the songs you include. A general series music page alone does not prove the role. Verify each
-        song in a role-specific credit, and exclude inserts, unreleased entries and themes credited to the opposite
-        role. A song merely heard over credits is insufficient unless a source credits it as an official special theme.
-        Follow any specified season or episode. Preserve the credited performance, even if that performance is a cover.
-        When no season was specified, cross-check the earliest through the most recently aired independently.
+        Resolve the original series name and identify the aired seasons and split cours in scope. Start with official
+        theme indexes and complete role-specific collections. Reuse a source covering multiple seasons. Follow up
+        only on uncovered seasons, cours, or episode-specific special themes, and on ambiguous credits. Search the
+        original title with エンディングテーマ for endings or オープニングテーマ for openings when needed.
+        Reconcile any official collection's track count with your list. Verify song roles in the actual credits.
+        Exclude inserts, unaired entries and the opposite role. A song merely heard over credits needs an official
+        special-theme credit. Follow requested seasons or episodes and preserve the credited performance.
         Use the existing JSON fields plus sourceUrl (public source) and credit (short exact role label, e.g. ED,
         OP, エンディングテーマ). Put original and localized names in seriesNames. At the top level also include
         coverage: [{"season":1,"role":"op or ed","creditedCount":3,"complete":true,"sourceUrl":"https://..."}].
@@ -123,6 +121,20 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
             _ => string.Empty
         };
         var started = Stopwatch.GetTimestamp();
+        double? headers = null;
+        double? firstSearch = null;
+        double? lastSearch = null;
+        double? firstText = null;
+        double Elapsed() => Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        void Observe(string stage)
+        {
+            if (stage == "response.output_text.delta") firstText ??= Elapsed();
+            else
+            {
+                firstSearch ??= Elapsed();
+                if (stage == "response.web_search_call.completed") lastSearch = Elapsed();
+            }
+        }
         try
         {
             return await SendAsync(config, "responses", new
@@ -135,27 +147,31 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
                 max_output_tokens = scope == ThemeRoles.None ? 1800 : 9000,
                 stream = true,
                 store = false
-            }, (content, token) => ReadSearchAsync(content, token, scope), true, ct);
+            }, (content, token) =>
+            {
+                headers = Elapsed();
+                return ReadSearchAsync(content, token, scope, Observe);
+            }, true, ct);
         }
         finally
         {
-            logger.LogInformation("Media Clue web search ({Scope}) finished after {Milliseconds:F0} ms.",
-                scope, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+            logger.LogInformation("Media Clue web search ({Scope}) finished after {Milliseconds:F0} ms. Headers {Headers:F0} ms, first search event {FirstSearch:F0} ms, last search completion {LastSearch:F0} ms, first text {FirstText:F0} ms.",
+                scope, Elapsed(), headers, firstSearch, lastSearch, firstText);
         }
     }
 
-    private static async Task<Candidate[]> ReadSearchAsync(HttpContent content, CancellationToken ct, ThemeRoles scope)
+    private static async Task<Candidate[]> ReadSearchAsync(HttpContent content, CancellationToken ct, ThemeRoles scope, Action<string> observe)
     {
         if (string.Equals(content.Headers.ContentType?.MediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase))
         {
             await using var stream = await content.ReadAsStreamAsync(ct);
-            return await ParseEventStreamAsync(stream, ct, scope);
+            return await ParseEventStreamAsync(stream, ct, scope, observe);
         }
         using var json = await ReadJsonAsync(content, ct);
         return ParseResponse(json.RootElement, scope: scope);
     }
 
-    internal static async Task<Candidate[]> ParseEventStreamAsync(Stream stream, CancellationToken ct, ThemeRoles scope = ThemeRoles.None)
+    internal static async Task<Candidate[]> ParseEventStreamAsync(Stream stream, CancellationToken ct, ThemeRoles scope = ThemeRoles.None, Action<string>? observe = null)
     {
         using var reader = new StreamReader(stream, Encoding.UTF8, true, 4096, leaveOpen: true);
         var data = new StringBuilder();
@@ -179,7 +195,11 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
             if (payload == "[DONE]") break;
             using var json = JsonDocument.Parse(payload);
             var tick = json.RootElement;
-            switch (StringValue(tick, "type"))
+            var stage = StringValue(tick, "type");
+            if (stage is "response.web_search_call.in_progress" or "response.web_search_call.searching" or "response.web_search_call.completed" ||
+                stage == "response.output_text.delta" && !string.IsNullOrWhiteSpace(StringValue(tick, "delta")))
+                observe?.Invoke(stage);
+            switch (stage)
             {
                 case "response.web_search_call.completed" when !string.IsNullOrWhiteSpace(StringValue(tick, "item_id")):
                     completedSearch = true;
