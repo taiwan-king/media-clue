@@ -16,7 +16,7 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
     IUserManager users, DeviceMessages messages, ILogger<SearchProvider> logger) : IInternalSearchProvider
 {
     private static readonly BaseItemKind[] Supported = [BaseItemKind.Movie, BaseItemKind.Series, BaseItemKind.Audio];
-    private static readonly string[] CluePhrases = ["哪部", "哪首", "哪一部", "哪一首", "哪齣", "有一部", "有首", "有一首", "劇情是", "歌詞有", "有部電影", "有一齣", "what movie", "what song", "which movie", "which song", "film where", "movie where", "song that"];
+    private static readonly string[] CluePhrases = ["哪部", "哪首", "哪一部", "哪一首", "哪齣", "有一部", "有首", "有一首", "劇情是", "歌詞有", "有部電影", "有一齣", "what movie", "what song", "which movie", "which song", "film where", "movie where", "song that", "的片頭曲", "的片尾曲", "的主題曲", "的插曲", "的片头曲", "的主题曲", "剧情是", "歌词有", "opening theme for", "opening theme of", "ending theme for", "ending theme of", "theme song for", "theme song from"];
     public string Name => "Media Clue";
     public int Priority => 50;
     public MetadataPluginType Type => MetadataPluginType.SearchProvider;
@@ -98,20 +98,23 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
                 {
                     if (ids.Contains(hit.ItemId) || readVisible(hit.ItemId) is not { } item || !Matches(candidate, item)) continue;
                     ids.Add(hit.ItemId);
-                    results.Add(new SearchResult(hit.ItemId, 98f - i * 5f));
+                    var score = 98f - i * 5f;
+                    if (item is Audio audio && Same(candidate.Album, audio.Album)) score += 1f;
+                    results.Add(new SearchResult(hit.ItemId, score));
                 }
             }
         }
         return results;
     }
 
-    private static bool Matches(Candidate candidate, BaseItem item)
+    internal static bool Matches(Candidate candidate, BaseItem item)
     {
         if (!candidate.Names.Any(alias => Same(alias, item.Name) || Same(alias, item.OriginalTitle))) return false;
         if (item is not Audio audio)
             return candidate.Year is null || item.ProductionYear is null || item.ProductionYear == candidate.Year;
-        return audio.Artists.Concat(audio.AlbumArtists).Any(artist => Same(candidate.Artist, artist)) &&
-            (string.IsNullOrWhiteSpace(candidate.Album) || string.IsNullOrWhiteSpace(audio.Album) || Same(candidate.Album, audio.Album));
+        // The same recording can appear on a single, soundtrack, and compilation.
+        var artists = audio.Artists.Any(artist => !string.IsNullOrWhiteSpace(artist)) ? audio.Artists : audio.AlbumArtists;
+        return candidate.PerformerNames.Any(name => artists.Any(artist => Same(name, artist)));
     }
 
     private static bool Same(string? left, string? right)
@@ -140,11 +143,19 @@ public sealed class DeviceMessages(IHttpContextAccessor context, ISessionManager
             _recent.Set(key, true, new MemoryCacheEntryOptions { Size = 1, AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(30) });
         }
         var safeTitle = new string(title.Where(c => !char.IsControl(c)).Take(48).ToArray());
+        var locale = context.HttpContext?.Request.GetTypedHeaders().AcceptLanguage
+            .OrderByDescending(language => language.Quality ?? 1)
+            .FirstOrDefault()?.Value.ToString();
+        var chinese = locale is not null && (locale.Equals("zh", StringComparison.OrdinalIgnoreCase) || locale.StartsWith("zh-", StringComparison.OrdinalIgnoreCase));
+        var simplified = locale is not null && (locale.StartsWith("zh-Hans", StringComparison.OrdinalIgnoreCase) ||
+            locale.Equals("zh-CN", StringComparison.OrdinalIgnoreCase) || locale.Equals("zh-SG", StringComparison.OrdinalIgnoreCase));
         try
         {
             await sessions.SendMessageCommand(sessionId, sessionId, new MessageCommand
             {
-                Header = "媒體線索", Text = $"《{safeTitle}》館藏查無", TimeoutMs = 4000
+                Header = simplified ? "媒体线索" : chinese ? "媒體線索" : "Media Clue",
+                Text = simplified ? $"《{safeTitle}》在媒体库中未找到" : chinese ? $"《{safeTitle}》館藏查無" : $"{safeTitle} was not found in your library.",
+                TimeoutMs = 4000
             }, ct);
         }
         catch (Exception ex) { logger.LogDebug("Could not display Media Clue message ({Type}).", ex.GetType().Name); }
