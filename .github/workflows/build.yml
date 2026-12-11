@@ -1,0 +1,88 @@
+name: Build Media Clue
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the installable catalog release
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+      - name: Compile plugin and checks
+        run: |
+          dotnet build MediaClue.csproj -c Release
+          dotnet run --project tests/MediaClue.Checks.csproj -c Release
+      - name: Prepare catalog package
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends librsvg2-bin
+          mkdir -p dist
+          rsvg-convert -w 512 -h 512 icon.svg > dist/thumb.png
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from datetime import datetime, timezone
+          from pathlib import Path
+          import xml.etree.ElementTree as etree
+          import zipfile
+          project = etree.parse('MediaClue.csproj').getroot()
+          version = project.findtext('.//Version')
+          abi = project.find(".//PackageReference[@Include='Jellyfin.Controller']").attrib['Version'] + '.0'
+          repo = 'https://github.com/' + os.environ['GITHUB_REPOSITORY']
+          base = repo + '/releases/download/v' + version + '/'
+          file = Path('dist') / f'MediaClue_{version}.zip'
+          with zipfile.ZipFile(file, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+              archive.write('bin/Release/net10.0/MediaClue.dll', 'MediaClue.dll')
+              archive.write('dist/thumb.png', 'thumb.png')
+          manifest = [{'guid': 'f5d0e88c-167d-4ce5-bbc9-d37be3ad22af', 'name': 'Media Clue',
+              'description': '自然語句網搜辨認電影、影集和歌曲，並核對 Jellyfin 館藏。',
+              'overview': '媒體線索 · AI 網搜與館藏搜尋', 'owner': os.environ['GITHUB_REPOSITORY_OWNER'],
+              'category': 'General', 'imageUrl': base + 'thumb.png', 'versions': [
+                  {'version': version + '.0', 'targetAbi': abi, 'checksum': hashlib.md5(file.read_bytes()).hexdigest(),
+                   'changelog': 'AI 網搜辨認、模型設定、原生館藏搜尋與支援裝置的提示。',
+                   'sourceUrl': base + file.name,
+                   'timestamp': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}]}]
+          Path('dist/manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '
+', encoding='utf-8')
+          Path('dist/version.txt').write_text(version + '
+', encoding='utf-8')
+          with zipfile.ZipFile(file) as archive:
+              assert set(archive.namelist()) == {'MediaClue.dll', 'thumb.png'}
+              assert archive.testzip() is None
+          print(f'Prepared {file.name} and manifest.json')
+          PY
+      - uses: actions/upload-artifact@v7
+        with:
+          name: media-clue-installation-package
+          path: dist/
+          if-no-files-found: error
+  release:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: media-clue-installation-package
+          path: dist
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="v$(cat dist/version.txt)"
+          gh release create "$tag" dist/MediaClue_*.zip dist/manifest.json dist/thumb.png \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Media Clue $tag" --generate-notes
