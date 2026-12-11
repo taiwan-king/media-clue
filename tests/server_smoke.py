@@ -58,11 +58,22 @@ class FakeSearch(BaseHTTPRequestHandler):
         else:
             body = self.rfile.read(int(self.headers.get('Content-Length', '0')))
         content = json.loads(body)
-        if self.path != '/v1/responses' or self.headers.get('Authorization') != 'Bearer ' + MOCK_KEY or content.get('model') != 'mock-web-model' or content.get('tools') != [{'type': 'web_search'}] or content.get('tool_choice') != 'required':
+        if self.path != '/v1/responses' or self.headers.get('Authorization') != 'Bearer ' + MOCK_KEY or content.get('model') != 'mock-web-model' or content.get('tools') != [{'type': 'web_search'}] or content.get('tool_choice') != 'required' or content.get('stream') is not True:
             self.reply({'error': 'Unexpected web search request'}, 400)
             return
         result = json.dumps({'candidates': [{'kind': 'movie', 'title': FIXTURE_TITLE, 'year': 2015}]})
-        self.reply({'output': [{'type': 'web_search_call', 'status': 'completed'}, {'type': 'message', 'content': [{'type': 'output_text', 'text': result}]}]})
+        message = {'type': 'message', 'content': [{'type': 'output_text', 'text': result}]}
+        events = [
+            {'type': 'response.web_search_call.completed', 'item_id': 'ws-fixture'},
+            {'type': 'response.output_item.done', 'item': message},
+            {'type': 'response.completed', 'response': {'output': [message]}},
+        ]
+        stream = ''.join('data: ' + json.dumps(event) + '\n\n' for event in events).encode('utf-8')
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/event-stream')
+        self.send_header('Content-Length', str(len(stream)))
+        self.end_headers()
+        self.wfile.write(stream)
 
 
 def wait_for_server():
