@@ -375,14 +375,14 @@
             link.style.opacity = '0.85';
             found.append(link);
           }
-          cell(row, String(read(item, 'Matches'))
+          cell(row, String(read(item, 'Matches')) + ' · ' + (read(item, 'Milliseconds') / 1000).toFixed(1) + ' s');
           const action = cell(row, '');
           const forget = document.createElement('button');
           forget.type = 'button';
           forget.className = 'raised emby-button';
           forget.textContent = t('forget');
           forget.addEventListener('click', () => forgetClue(forget, read(item, 'Clue')));
-          action.append(forget); + ' · ' + (read(item, 'Milliseconds') / 1000).toFixed(1) + ' s');
+          action.append(forget);
         }
         recent.replaceChildren(table);
       }
