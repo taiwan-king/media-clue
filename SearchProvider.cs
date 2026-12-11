@@ -70,7 +70,7 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
                 return [];
             }
             logger.LogInformation("Media Clue {Search} request {Request}: {Client} {ClientVersion}, item types {ItemTypes}, limited to library {Scoped}.",
-                reference, request, client, version, string.Join(',', kinds), query.ParentId is { } parentId && parentId != Guid.Empty);
+                reference, request, client, version, string.Join(",", kinds), query.ParentId is { } parentId && parentId != Guid.Empty);
             var candidates = await ai.ResolveAsync(config, id, clue, ct, reference, request, findHints);
             if (series is not null) candidates = candidates.Select(candidate => candidate with
             {
