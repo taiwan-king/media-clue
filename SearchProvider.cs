@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using Jellyfin.Data.Enums;
@@ -33,8 +34,14 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
 
     public bool CanSearch(SearchProviderQuery query)
     {
-        if (Plugin.Instance?.Configuration is not { IsReady: true } config || query.UserId is not { } userId || userId == Guid.Empty)
+        if (Plugin.Instance?.Configuration is not { } config || query.UserId is not { } userId || userId == Guid.Empty)
             return false;
+        if (PopupCommand.Parse(query.SearchTerm) is not null)
+        {
+            if (config.ShowDeviceMessages) messages.ObserveSearch(userId, query.SearchTerm?.Trim());
+            return true;
+        }
+        if (!config.IsReady) return false;
         var clue = GetClue(query.SearchTerm, config.AutoDetect);
         if (config.ShowDeviceMessages) messages.ObserveSearch(userId, clue ?? query.SearchTerm?.Trim());
         return EligibleKinds(query).Length > 0 && clue is not null;
@@ -42,8 +49,14 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
 
     public async Task<IReadOnlyList<SearchResult>> SearchAsync(SearchProviderQuery query, CancellationToken ct)
     {
-        if (Plugin.Instance?.Configuration is not { IsReady: true } config || query.UserId is not { } id || users.GetUserById(id) is not { } user ||
-            GetClue(query.SearchTerm, config.AutoDetect) is not { } clue || searches.GetProviders()
+        if (Plugin.Instance?.Configuration is not { } config || query.UserId is not { } id || users.GetUserById(id) is not { } user)
+            return [];
+        if (PopupCommand.Parse(query.SearchTerm) is { } command)
+        {
+            await messages.HandleSettingsAsync(id, command, ct);
+            return [];
+        }
+        if (!config.IsReady || GetClue(query.SearchTerm, config.AutoDetect) is not { } clue || searches.GetProviders()
                 .FirstOrDefault(x => x is IInternalSearchProvider && x.Name == "Database") is not { } database)
             return [];
         var explicitSearch = HasAiPrefix(query.SearchTerm?.TrimStart() ?? string.Empty);
@@ -110,7 +123,7 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
     internal static string? GetClue(string? input, bool auto)
     {
         var query = input?.Trim();
-        if (string.IsNullOrEmpty(query) || query.Length > 600) return null;
+        if (string.IsNullOrEmpty(query) || query.Length > 600 || PopupCommand.IsReserved(query)) return null;
         if (HasAiPrefix(query))
         {
             var clue = query[3..].Trim();
@@ -219,14 +232,39 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
     }
 }
 
+internal readonly record struct PopupCommand(string? Code)
+{
+    private static readonly string[] OpenTerms = ["媒體線索設定", "媒体线索设置", "Media Clue settings"];
+    private static readonly string[] CodePrefixes = ["媒體線索提示 ", "媒体线索提示 ", "Media Clue popup "];
+
+    internal static PopupCommand? Parse(string? text)
+    {
+        var query = text?.Trim().Normalize(NormalizationForm.FormKC);
+        if (string.IsNullOrEmpty(query)) return null;
+        if (OpenTerms.Contains(query.TrimEnd('!'), StringComparer.OrdinalIgnoreCase)) return new PopupCommand(null);
+        foreach (var prefix in CodePrefixes)
+        {
+            if (!query.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
+            var code = query[prefix.Length..];
+            return code.Length == 6 && code.All(char.IsAsciiDigit) ? new PopupCommand(code) : null;
+        }
+        return null;
+    }
+
+    internal static bool IsReserved(string query) => OpenTerms.Concat(CodePrefixes)
+        .Any(prefix => query.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
+}
+
 internal sealed record SearchAudience(string SessionId, Guid UserId, string Client, string DeviceId, string Clue, string Language);
 internal sealed record SongNotice(Candidate Candidate, bool InLibrary);
 
-public sealed class DeviceMessages(IHttpContextAccessor context, ISessionManager sessions, ILogger<DeviceMessages> logger) : IDisposable
+public sealed class DeviceMessages(IHttpContextAccessor context, ISessionManager sessions, PopupPreferences preferences, ILogger<DeviceMessages> logger) : IDisposable
 {
     private readonly MemoryCache _recent = new(new MemoryCacheOptions { SizeLimit = 128 });
     private readonly MemoryCache _latest = new(new MemoryCacheOptions { SizeLimit = 256 });
+    private readonly MemoryCache _settingsCodes = new(new MemoryCacheOptions { SizeLimit = 256 });
     private readonly object _gate = new();
+    private sealed record SettingsCode(string Value, bool Enable);
 
     internal void ObserveSearch(Guid userId, string? clue)
     {
@@ -234,7 +272,9 @@ public sealed class DeviceMessages(IHttpContextAccessor context, ISessionManager
         _latest.Set(audience.SessionId, clue, new MemoryCacheEntryOptions { Size = 1 });
     }
 
-    internal SearchAudience? Capture(Guid userId, string clue)
+    internal SearchAudience? Capture(Guid userId, string clue) => preferences.IsEnabled(userId) ? CaptureDevice(userId, clue) : null;
+
+    private SearchAudience? CaptureDevice(Guid userId, string clue)
     {
         var principal = context.HttpContext?.User;
         if (principal?.Identity?.IsAuthenticated != true || !Guid.TryParse(principal.FindFirst("Jellyfin-UserId")?.Value, out var authenticatedId) ||
@@ -254,10 +294,59 @@ public sealed class DeviceMessages(IHttpContextAccessor context, ISessionManager
     }
 
     internal bool IsCurrent(SearchAudience audience) =>
+        Plugin.Instance?.Configuration.ShowDeviceMessages == true && preferences.IsEnabled(audience.UserId) &&
         (!_latest.TryGetValue<string>(audience.SessionId, out var clue) || StringComparer.OrdinalIgnoreCase.Equals(clue, audience.Clue)) &&
         sessions.Sessions.Any(session => session.Id == audience.SessionId && session.UserId == audience.UserId &&
             session.DeviceId == audience.DeviceId && session.Client == audience.Client &&
             session.SupportedCommands.Contains(GeneralCommandType.DisplayMessage) && session.SessionControllers.Any(controller => controller.IsSessionActive));
+
+    internal async Task HandleSettingsAsync(Guid userId, PopupCommand command, CancellationToken ct)
+    {
+        if (ct.IsCancellationRequested || CaptureDevice(userId, string.Empty) is not { } audience) return;
+        var key = (userId, audience.SessionId);
+        string text;
+        try
+        {
+            lock (_gate)
+            {
+                if (ct.IsCancellationRequested) return;
+                _settingsCodes.TryGetValue<SettingsCode>(key, out var pending);
+                if (command.Code is null)
+                {
+                    if (pending is not null) return;
+                    var enabled = preferences.IsEnabled(userId);
+                    var nonce = RandomNumberGenerator.GetInt32(100000, 1000000).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    pending = new SettingsCode(nonce, !enabled);
+                    _settingsCodes.Set(key, pending, new MemoryCacheEntryOptions { Size = 1, AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(5) });
+                    text = audience.Language switch
+                    {
+                        "zh-Hant" => enabled ? $"目前已開啟。搜尋「媒體線索提示 {nonce}」關閉。代碼 5 分鐘內可用一次。"
+                            : $"目前已關閉。搜尋「媒體線索提示 {nonce}」開啟。代碼 5 分鐘內可用一次。",
+                        "zh-Hans" => enabled ? $"当前已开启。搜索「媒体线索提示 {nonce}」关闭。代码 5 分钟内可用一次。"
+                            : $"当前已关闭。搜索「媒体线索提示 {nonce}」开启。代码 5 分钟内可用一次。",
+                        _ => enabled ? $"Popups are on. Search for ‘Media Clue popup {nonce}’ to turn them off. The code works once in the next 5 minutes."
+                            : $"Popups are off. Search for ‘Media Clue popup {nonce}’ to turn them on. The code works once in the next 5 minutes."
+                    };
+                }
+                else
+                {
+                    if (pending is null || pending.Value != command.Code) return;
+                    _settingsCodes.Remove(key);
+                    preferences.SetEnabled(userId, pending.Enable);
+                    text = audience.Language switch
+                    {
+                        "zh-Hant" => pending.Enable ? "此帳號的搜尋彈窗已開啟。" : "此帳號的搜尋彈窗已關閉。",
+                        "zh-Hans" => pending.Enable ? "此账号的搜索提示已开启。" : "此账号的搜索提示已关闭。",
+                        _ => pending.Enable ? "Search popups are on for this account." : "Search popups are off for this account."
+                    };
+                }
+            }
+            var title = audience.Language switch { "zh-Hant" => "媒體線索提示設定", "zh-Hans" => "媒体线索提示设置", _ => "Media Clue popup settings" };
+            await sessions.SendMessageCommand(audience.SessionId, audience.SessionId,
+                new MessageCommand { Header = title, Text = text, TimeoutMs = command.Code is null ? null : 3000 }, ct);
+        }
+        catch (Exception ex) { logger.LogDebug("Could not complete Media Clue popup settings ({Type}).", ex.GetType().Name); }
+    }
 
     internal Task NotifyAsync(SearchAudience audience, IReadOnlyList<SongNotice> rows, bool themes, CancellationToken ct)
     {
@@ -330,5 +419,6 @@ public sealed class DeviceMessages(IHttpContextAccessor context, ISessionManager
     {
         _recent.Dispose();
         _latest.Dispose();
+        _settingsCodes.Dispose();
     }
 }

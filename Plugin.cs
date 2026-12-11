@@ -9,6 +9,7 @@ using MediaBrowser.Model.Serialization;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace MediaClue;
 
@@ -22,7 +23,8 @@ public sealed class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     public static Plugin? Instance { get; private set; }
     public override string Name => "Media Clue";
     public override string Description => "Identify movies, series, and songs from web evidence and find them in your library.";
-    public override Guid Id => new("f5d0e88c-167d-4ce5-bbc9-d37be3ad22af");
+    internal static readonly Guid PluginId = new("f5d0e88c-167d-4ce5-bbc9-d37be3ad22af");
+    public override Guid Id => PluginId;
 
     public IEnumerable<PluginPageInfo> GetPages() =>
         [new() { Name = "MediaClue", EmbeddedResourcePath = "MediaClue.Settings.html" }];
@@ -47,7 +49,46 @@ public sealed class Services : IPluginServiceRegistrator
     {
         services.AddHttpContextAccessor();
         services.AddSingleton<AiClient>();
+        services.AddSingleton<PopupPreferences>();
         services.AddSingleton<DeviceMessages>();
+    }
+}
+
+public sealed class PopupPreferences(IDisplayPreferencesManager manager, ILogger<PopupPreferences> logger)
+{
+    private const string Client = "MediaClue";
+    private const string Key = "showSearchPopups";
+    private readonly Dictionary<Guid, bool> _accounts = new();
+    private readonly object _gate = new();
+
+    internal bool IsEnabled(Guid userId)
+    {
+        lock (_gate)
+        {
+            if (_accounts.TryGetValue(userId, out var enabled)) return enabled;
+            try
+            {
+                var values = manager.ListCustomItemDisplayPreferences(userId, Plugin.PluginId, Client);
+                enabled = values.TryGetValue(Key, out var value) && value == "true";
+                _accounts[userId] = enabled;
+                return enabled;
+            }
+            catch (Exception ex)
+            {
+                logger.LogDebug("Unable to read Media Clue popup preference ({Type}).", ex.GetType().Name);
+                return false;
+            }
+        }
+    }
+
+    internal void SetEnabled(Guid userId, bool enabled)
+    {
+        lock (_gate)
+        {
+            manager.SetCustomItemDisplayPreferences(userId, Plugin.PluginId, Client,
+                enabled ? new Dictionary<string, string?> { [Key] = "true" } : new());
+            _accounts[userId] = enabled;
+        }
     }
 }
 

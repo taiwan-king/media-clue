@@ -49,6 +49,12 @@ Check(SearchProvider.GetClue("opening theme for Orbit Signal", true) is not null
 Check(SearchProvider.GetClue("星際信號OP", true) is not null, "Recognize short OP clues without an AI prefix.");
 Check(SearchProvider.GetClue("Orbit ED?", true) is not null, "Recognize the ED suffix at a word boundary.");
 Check(SearchProvider.GetClue("BEBOP", true) is null, "Keep ordinary titles ending in letters OP local.");
+Check(PopupCommand.Parse("媒體線索設定") is { Code: null } && PopupCommand.Parse("Media Clue settings!") is { Code: null },
+    "Open the account control from native search, including a fresh search alias.");
+Check(PopupCommand.Parse("媒体线索提示 １２３４５６")?.Code == "123456" && PopupCommand.Parse("Media Clue popup 12345") is null,
+    "Require one complete confirmation code.");
+Check(SearchProvider.GetClue("Media Clue settings?", true) is null && SearchProvider.GetClue("Media Clue popup 1234?", true) is null,
+    "Never send preference entry or partial confirmation codes to the model.");
 using var songResponse = Response("completed", """
     {"candidates":[{"kind":"song","title":"Signal","artist":"Hoshino Test","artistAliases":["星野テスト"],"album":"Anime soundtrack"}]}
     """);

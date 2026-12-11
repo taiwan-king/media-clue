@@ -55,7 +55,7 @@ jobs:
               'overview': 'AI web search for your library / 媒體線索：AI 網搜與館藏搜尋', 'owner': os.environ['GITHUB_REPOSITORY_OWNER'],
               'category': 'General', 'imageUrl': base + 'thumb.png', 'versions': [
                   {'version': version + '.0', 'targetAbi': abi, 'checksum': hashlib.md5(file.read_bytes()).hexdigest(),
-                   'changelog': 'Read usable songs when AI responses vary in season, episode, and list formatting. / AI 回覆的季別或集數格式不同時，仍保留可讀取的歌曲。',
+                   'changelog': 'Search popups are now opt-in per account, with less redundant web searching and phase timings. / 搜尋彈窗預設關閉，由帳號自行開啟；優化網搜並記錄分段耗時。',
                    'sourceUrl': base + file.name,
                    'timestamp': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}]}]
           Path('dist/manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + chr(10), encoding='utf-8')
@@ -93,7 +93,9 @@ jobs:
           PY
           trap 'docker logs media-clue-ci 2>&1 | tail -80 || true; docker stop media-clue-ci >/dev/null 2>&1 || true' EXIT
           docker run --detach --rm --name media-clue-ci --network host -v "$testdir/config:/config" -v "$testdir/library:/media:ro" -v "$testdir/music:/music:ro" "jellyfin/jellyfin:12.4.20261026-211555"
-          python3 tests/server_smoke.py
+          python3 -m venv "$testdir/venv"
+          "$testdir/venv/bin/python" -m pip install --quiet websocket-client==1.8.0
+          "$testdir/venv/bin/python" tests/server_smoke.py
       - uses: actions/upload-artifact@v7
         with:
           name: media-clue-installation-package
