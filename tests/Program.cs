@@ -57,8 +57,27 @@ Check(SearchProvider.Matches(song, new Audio { Name = "Signal", Artists = ["星�
     "Match the original performer when the song is on a different release.");
 Check(!SearchProvider.Matches(song, new Audio { Name = "Signal", Artists = ["Cover artist"], AlbumArtists = ["星野テスト"] }),
     "Do not accept a same-title cover credited to a different performer.");
-var notice = DeviceMessages.DescribeCandidates([song, song, new Candidate("song", "Broadcast <Live>", [], null, "Other performer", null)]);
-Check(notice == "「Signal」 — Hoshino Test / 「Broadcast ‹Live›」 — Other performer", "Show distinct plain-text titles and performers in one message.");
+var untagged = new Candidate("song", "Signal", [], null, "Hoshino Test", null, SeriesNames: ["Orbit Signal"]);
+Check(SearchProvider.Matches(untagged, new Audio { Name = "01. Signal", Path = "/music/Orbit Signal/01. Signal.flac" }), "Find an untagged numbered track in its series folder.");
+Check(!SearchProvider.Matches(untagged, new Audio { Name = "01. Signal", Path = "/music/Other Series/01. Signal.flac" }), "Reject an untagged same-title track from another series.");
+Check(!SearchProvider.Matches(untagged, new Audio { Name = "01. Signal (Reprise)", Path = "/music/Orbit Signal/01. Signal (Reprise).flac" }), "Preserve the actual recording version.");
+Check(SearchProvider.IsThemeClue("星際信號的 ED2?"), "Recognize numbered opening and ending abbreviations.");
+Check(new PluginConfiguration().TimeoutSeconds == 0, "Default to no web search time limit.");
+Check(AiClient.SearchKey("Orbit   Signal ed?") == AiClient.SearchKey("orbit signal ED？"), "Reuse punctuation and case variants of the same query.");
+using var catalog = Response("completed", JsonSerializer.Serialize(new
+{
+    seriesNames = new[] { "Orbit Signal" },
+    candidates = Enumerable.Range(1, 11).Select(i => new
+    {
+        kind = "song", title = i == 11 ? "Broadcast <Live>" : $"Signal {i}", artist = "Hoshino Test",
+        season = (i - 1) / 4 + 1, role = "ed"
+    }).ToArray()
+}));
+var themes = AiClient.ParseResponse(catalog.RootElement, themes: true);
+Check(themes.Length == 11 && themes[10].Season == 3 && themes[0].SeriesNames?.Single() == "Orbit Signal", "Keep every verified theme and its season.");
+var notice = DeviceMessages.DescribeCandidates(themes.Select((theme, i) => new SongNotice(theme, i == 0)).ToArray(), "zh-Hant", true, web: true);
+Check(notice.Contains("已收錄") && notice.Contains("未配對") && notice.Contains("第 3 季") && notice.Contains("Broadcast") &&
+    notice.Contains("<br>") && !notice.Contains("<Live>"), "Display the full list and per-song status without markup from search results.");
 static MemoryStream Events(params object[] events) => new(Encoding.UTF8.GetBytes(
     string.Concat(events.Select(value => "data: " + JsonSerializer.Serialize(value) + "\r\n\r\n"))));
 

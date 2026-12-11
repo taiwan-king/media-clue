@@ -66,6 +66,9 @@ class FakeSearch(BaseHTTPRequestHandler):
             self.reply({'error': 'Unexpected web search request'}, 400)
             return
         self.received_clues.append(content.get('input'))
+        if content.get('input') == 'simulate unavailable AI':
+            self.reply({'error': 'Fixture unavailable'}, 503)
+            return
         if content.get('input') == SONG_CLUE:
             candidate = {'kind': 'song', 'title': SONG_TITLE, 'artist': 'Hoshino Test',
                          'artistAliases': ['星野テスト'], 'album': 'Anime soundtrack'}
@@ -107,7 +110,7 @@ def main():
         user_id = field(field(auth, 'User'), 'Id')
         headers = {'Authorization': AUTH['Authorization'] + ', Token="' + token + '"'}
         original = request('/MediaClue/Settings', headers=headers)
-        assert field(original, 'Enabled') is False
+        assert field(original, 'Enabled') is False and field(original, 'TimeoutSeconds') == 0
         config = {'apiUrl': f'http://127.0.0.1:{fake.server_port}/v1', 'apiKey': MOCK_KEY, 'model': 'mock-web-model', 'enabled': True,
                   'autoDetect': True, 'showDeviceMessages': False, 'timeoutSeconds': 8}
         request('/MediaClue/Settings', config, headers)
@@ -145,13 +148,19 @@ def main():
         assert any(field(item, 'Id') == field(known, 'Id') for item in field(enriched, 'Items')), enriched
         song_result = request('/Items?' + urlencode({**songs, 'searchTerm': SONG_CLUE}), headers=headers)
         assert {field(item, 'Id') for item in field(song_result, 'Items')} == {paths['/music/original.mp3']}, song_result
+        again = request('/Items?' + urlencode({**songs, 'searchTerm': 'AI ' + SONG_CLUE + '?'}), headers=headers)
+        assert {field(item, 'Id') for item in field(again, 'Items')} == {paths['/music/original.mp3']}, again
+        assert FakeSearch.received_clues.count(SONG_CLUE) == 1 and SONG_CLUE + '?' not in FakeSearch.received_clues, FakeSearch.received_clues
         try:
             request('/MediaClue/Models', {**config, 'apiUrl': 'invalid'}, headers)
         except RuntimeError as exc:
             assert '"errorEn"' in str(exc) and '"errorHans"' in str(exc) and 'Enter an HTTP or HTTPS' in str(exc), exc
         else:
             raise AssertionError('Invalid settings did not return localized errors.')
-        print('Verified the packaged plugin, localized errors, and native search for the movie and opening theme.', flush=True)
+        for phrase in ['AI simulate unavailable AI', 'AI Simulate unavailable AI?']:
+            request('/Items?' + urlencode({**base, 'searchTerm': phrase}), headers=headers)
+        assert FakeSearch.received_clues.count('simulate unavailable AI') == 1 and 'Simulate unavailable AI?' not in FakeSearch.received_clues
+        print('Verified the packaged plugin, native search results, and one upstream call per clue including failures.', flush=True)
         fake.shutdown()
 
 

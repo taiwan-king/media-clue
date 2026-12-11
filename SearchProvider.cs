@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.RegularExpressions;
 using Jellyfin.Data.Enums;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Audio;
@@ -17,12 +18,21 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
 {
     private static readonly BaseItemKind[] Supported = [BaseItemKind.Movie, BaseItemKind.Series, BaseItemKind.Audio];
     private static readonly string[] CluePhrases = ["哪部", "哪首", "哪一部", "哪一首", "哪齣", "有一部", "有首", "有一首", "劇情是", "歌詞有", "有部電影", "有一齣", "what movie", "what song", "which movie", "which song", "film where", "movie where", "song that", "的片頭曲", "的片尾曲", "的主題曲", "的插曲", "的片头曲", "的主题曲", "剧情是", "歌词有", "opening theme for", "opening theme of", "ending theme for", "ending theme of", "theme song for", "theme song from"];
+    private static readonly string[] ThemePhrases = ["片頭曲", "片尾曲", "主題曲", "片头曲", "片尾歌", "片头歌", "主题曲", "opening theme", "ending theme", "theme song", "オープニング", "エンディング"];
+    private static readonly Regex ThemeAbbreviation = new(@"(?<![a-z0-9])(?:OP|ED)(?:[1-9][0-9]?)?(?![a-z0-9])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex TrackNumber = new(@"^\s*(?:[0-9]{1,3}[.、)_:–-]\s+|\[[0-9]{1,3}\]\s*)", RegexOptions.CultureInvariant);
     public string Name => "Media Clue";
     public int Priority => 50;
     public MetadataPluginType Type => MetadataPluginType.SearchProvider;
 
-    public bool CanSearch(SearchProviderQuery query) => Plugin.Instance?.Configuration is { IsReady: true } config &&
-        query.UserId is { } id && id != Guid.Empty && EligibleKinds(query).Length > 0 && GetClue(query.SearchTerm, config.AutoDetect) is not null;
+    public bool CanSearch(SearchProviderQuery query)
+    {
+        if (Plugin.Instance?.Configuration is not { IsReady: true } config || query.UserId is not { } userId || userId == Guid.Empty)
+            return false;
+        var clue = GetClue(query.SearchTerm, config.AutoDetect);
+        if (config.ShowDeviceMessages) messages.ObserveSearch(userId, clue ?? query.SearchTerm?.Trim());
+        return EligibleKinds(query).Length > 0 && clue is not null;
+    }
 
     public async Task<IReadOnlyList<SearchResult>> SearchAsync(SearchProviderQuery query, CancellationToken ct)
     {
@@ -30,36 +40,26 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
             GetClue(query.SearchTerm, config.AutoDetect) is not { } clue || searches.GetProviders()
                 .FirstOrDefault(x => x is IInternalSearchProvider && x.Name == "Database") is not { } database)
             return [];
+        var explicitSearch = HasAiPrefix(query.SearchTerm?.TrimStart() ?? string.Empty);
+        var themes = IsThemeClue(clue);
+        var audience = config.ShowDeviceMessages ? messages.Capture(id, clue) : null;
+        BaseItem? ReadVisible(Guid itemId) => library.GetItemById<BaseItem>(itemId, user);
         try
         {
             await Task.Delay(220, ct);
-            BaseItem? ReadVisible(Guid itemId) => library.GetItemById<BaseItem>(itemId, user);
-            var explicitSearch = HasAiPrefix(query.SearchTerm?.TrimStart() ?? string.Empty);
             if (!explicitSearch && await HasExactTitleAsync(database, id, clue, ReadVisible, ct)) return [];
-            var candidates = await ai.ResolveAsync(config, id, clue, ct);
-            var kinds = EligibleKinds(query);
-            var matches = await LookupAsync(database, query, candidates, kinds, ReadVisible, ct);
-            if (candidates.Length > 0 && (matches.Count == 0 || candidates.Length > 1) &&
-                config.ShowDeviceMessages && messages.CanNotify(id))
-            {
-                // Clients request media types separately. Check each candidate against the entire
-                // library available to the same user before labeling it as unmatched.
-                var globalQuery = new SearchProviderQuery { SearchTerm = clue, UserId = id };
-                var missing = new List<Candidate>();
-                foreach (var candidate in candidates)
-                {
-                    if ((await LookupAsync(database, globalQuery, [candidate], Supported, ReadVisible, ct)).Count == 0)
-                        missing.Add(candidate);
-                }
-                if (missing.Count > 0)
-                    await messages.NotifyAsync(id, clue, missing, explicitSearch, ct);
-            }
-            return matches.Take(Math.Clamp(query.Limit ?? 12, 1, 30)).ToArray();
+            var candidates = AddSeriesContext(await ai.ResolveAsync(config, id, clue, ct), clue, themes);
+            var matches = await LookupAsync(database, query, candidates, EligibleKinds(query), ReadVisible, ct);
+            if (audience is not null && (themes || candidates.Length > 1 || matches.Count == 0))
+                await NotifyResultsAsync(database, audience, candidates, themes, ReadVisible, ct);
+            var limit = themes ? Math.Max(1, query.Limit ?? int.MaxValue) : Math.Clamp(query.Limit ?? 12, 1, 30);
+            return matches.Take(limit).ToArray();
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { return []; }
         catch (MediaClueException ex)
         {
             logger.LogDebug("Media Clue skipped web search results: {Reason}", ex.Message);
+            if (audience is not null && (themes || explicitSearch)) await messages.FailedAsync(audience, ex, ct);
             return [];
         }
         catch (Exception ex)
@@ -67,6 +67,32 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
             logger.LogWarning("Media Clue search failed ({Type}); using regular Jellyfin search.", ex.GetType().Name);
             return [];
         }
+    }
+
+    private async Task NotifyResultsAsync(ISearchProvider database, SearchAudience audience, Candidate[] candidates,
+        bool themes, Func<Guid, BaseItem?> readVisible, CancellationToken ct)
+    {
+        if (!messages.IsCurrent(audience)) return;
+        var found = new HashSet<Candidate>();
+        // The client may be making a movie or song request. The notice must use the entire visible library.
+        var global = new SearchProviderQuery { SearchTerm = audience.Clue, UserId = audience.UserId };
+        await LookupAsync(database, global, candidates, Supported, readVisible, ct, found);
+        var rows = candidates.Select(candidate => new SongNotice(candidate, found.Contains(candidate)))
+            .Where(row => themes || !row.InLibrary).ToArray();
+        if (themes || rows.Length > 0) await messages.NotifyAsync(audience, rows, themes, ct);
+    }
+
+    private static Candidate[] AddSeriesContext(Candidate[] candidates, string clue, bool themes)
+    {
+        if (!themes) return candidates;
+        // A compact title followed by OP/ED often exactly matches the local soundtrack folder.
+        var parts = ThemeAbbreviation.Matches(clue);
+        if (parts.Count != 1 || clue[(parts[0].Index + parts[0].Length)..].Trim(' ', '?', '？').Length > 0) return candidates;
+        var title = clue[..parts[0].Index].Trim();
+        return title.Length is < 2 or > 120 ? candidates : candidates.Select(candidate => candidate with
+        {
+            SeriesNames = [.. (candidate.SeriesNames ?? []), title]
+        }).ToArray();
     }
 
     private static BaseItemKind[] EligibleKinds(SearchProviderQuery query) => Supported.Where(kind =>
@@ -81,20 +107,15 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
             var clue = query[3..].Trim();
             return clue.Length >= 3 ? clue : null;
         }
-        return auto && (HasThemeSuffix(query) || query.Length >= 8 && (query.EndsWith('?') || query.EndsWith('？') ||
+        return auto && (IsThemeClue(query) || query.Length >= 8 && (query.EndsWith('?') || query.EndsWith('？') ||
             CluePhrases.Any(text => query.Contains(text, StringComparison.OrdinalIgnoreCase)))) ? query : null;
     }
 
     private static bool HasAiPrefix(string query) => query.StartsWith("AI ", StringComparison.OrdinalIgnoreCase) ||
         query.StartsWith("AI:", StringComparison.OrdinalIgnoreCase) || query.StartsWith("AI：", StringComparison.OrdinalIgnoreCase);
 
-    private static bool HasThemeSuffix(string query)
-    {
-        var titleAndSuffix = query.TrimEnd('?', '？').TrimEnd();
-        if (titleAndSuffix.Length < 4 || char.IsAsciiLetterOrDigit(titleAndSuffix[^3])) return false;
-        var suffix = titleAndSuffix.AsSpan(^2);
-        return suffix.Equals("OP", StringComparison.OrdinalIgnoreCase) || suffix.Equals("ED", StringComparison.OrdinalIgnoreCase);
-    }
+    internal static bool IsThemeClue(string query) => query.Length >= 4 &&
+        (ThemeAbbreviation.IsMatch(query) || ThemePhrases.Any(phrase => query.Contains(phrase, StringComparison.OrdinalIgnoreCase)));
 
     private static async Task<bool> HasExactTitleAsync(ISearchProvider database, Guid userId, string clue,
         Func<Guid, BaseItem?> readVisible, CancellationToken ct)
@@ -109,7 +130,8 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
     }
 
     private static async Task<List<SearchResult>> LookupAsync(ISearchProvider database, SearchProviderQuery query,
-        Candidate[] candidates, BaseItemKind[] kinds, Func<Guid, BaseItem?> readVisible, CancellationToken ct)
+        Candidate[] candidates, BaseItemKind[] kinds, Func<Guid, BaseItem?> readVisible, CancellationToken ct,
+        HashSet<Candidate>? found = null)
     {
         var results = new List<SearchResult>();
         var ids = new HashSet<Guid>();
@@ -128,9 +150,10 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
                 }, ct);
                 foreach (var hit in hits)
                 {
-                    if (ids.Contains(hit.ItemId) || readVisible(hit.ItemId) is not { } item || !Matches(candidate, item)) continue;
-                    ids.Add(hit.ItemId);
-                    var score = 98f - i * 5f;
+                    if (readVisible(hit.ItemId) is not { } item || !Matches(candidate, item)) continue;
+                    found?.Add(candidate);
+                    if (!ids.Add(hit.ItemId)) continue;
+                    var score = Math.Max(75f, 98f - i);
                     if (item is Audio audio && Same(candidate.Album, audio.Album)) score += 1f;
                     results.Add(new SearchResult(hit.ItemId, score));
                 }
@@ -141,13 +164,22 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
 
     internal static bool Matches(Candidate candidate, BaseItem item)
     {
-        if (!candidate.Names.Any(alias => Same(alias, item.Name) || Same(alias, item.OriginalTitle))) return false;
         if (item is not Audio audio)
-            return candidate.Year is null || item.ProductionYear is null || item.ProductionYear == candidate.Year;
-        // The same recording can appear on a single, soundtrack, and compilation.
-        var artists = audio.Artists.Any(artist => !string.IsNullOrWhiteSpace(artist)) ? audio.Artists : audio.AlbumArtists;
-        return candidate.PerformerNames.Any(name => artists.Any(artist => Same(name, artist)));
+            return candidate.Names.Any(alias => Same(alias, item.Name) || Same(alias, item.OriginalTitle)) &&
+                (candidate.Year is null || item.ProductionYear is null || item.ProductionYear == candidate.Year);
+
+        if (!candidate.Names.Any(alias => SameTrackTitle(alias, audio.Name) || SameTrackTitle(alias, audio.OriginalTitle))) return false;
+        var artists = audio.Artists.Where(artist => !string.IsNullOrWhiteSpace(artist)).ToArray();
+        if (artists.Length == 0) artists = audio.AlbumArtists.Where(artist => !string.IsNullOrWhiteSpace(artist)).ToArray();
+        if (artists.Length > 0) return candidate.PerformerNames.Any(name => artists.Any(artist => Same(name, artist)));
+        // Untagged tracks need a second match. Accept a known album or a parent folder for the identified series.
+        if (Same(candidate.Album, audio.Album)) return true;
+        var folders = audio.Path?.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries).SkipLast(1).TakeLast(3) ?? [];
+        return candidate.SeriesNames?.Any(series => folders.Any(folder => Same(series, folder))) == true;
     }
+
+    private static bool SameTrackTitle(string title, string? local) => Same(title, local) ||
+        (local is not null && Same(title, TrackNumber.Replace(local.Normalize(NormalizationForm.FormKC), string.Empty)));
 
     private static bool Same(string? left, string? right)
     {
@@ -158,55 +190,22 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
     }
 }
 
+internal sealed record SearchAudience(string SessionId, Guid UserId, string Client, string DeviceId, string Clue, string Language);
+internal sealed record SongNotice(Candidate Candidate, bool InLibrary);
+
 public sealed class DeviceMessages(IHttpContextAccessor context, ISessionManager sessions, ILogger<DeviceMessages> logger) : IDisposable
 {
     private readonly MemoryCache _recent = new(new MemoryCacheOptions { SizeLimit = 128 });
+    private readonly MemoryCache _latest = new(new MemoryCacheOptions { SizeLimit = 256 });
     private readonly object _gate = new();
 
-    internal bool CanNotify(Guid userId) => FindSession(userId) is not null;
-
-    internal async Task NotifyAsync(Guid userId, string clue, IReadOnlyList<Candidate> missing, bool explicitSearch, CancellationToken ct)
+    internal void ObserveSearch(Guid userId, string? clue)
     {
-        if (ct.IsCancellationRequested || FindSession(userId) is not { } sessionId) return;
-        var key = (sessionId, clue);
-        lock (_gate)
-        {
-            if (_recent.TryGetValue(key, out _)) return;
-            _recent.Set(key, true, new MemoryCacheEntryOptions { Size = 1, AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(30) });
-        }
-        var names = DescribeCandidates(missing);
-        var locale = context.HttpContext?.Request.GetTypedHeaders().AcceptLanguage
-            .OrderByDescending(language => language.Quality ?? 1)
-            .FirstOrDefault()?.Value.ToString();
-        var chinese = locale is not null && (locale.Equals("zh", StringComparison.OrdinalIgnoreCase) || locale.StartsWith("zh-", StringComparison.OrdinalIgnoreCase));
-        var simplified = locale is not null && (locale.StartsWith("zh-Hans", StringComparison.OrdinalIgnoreCase) ||
-            locale.Equals("zh-CN", StringComparison.OrdinalIgnoreCase) || locale.Equals("zh-SG", StringComparison.OrdinalIgnoreCase));
-        try
-        {
-            await sessions.SendMessageCommand(sessionId, sessionId, new MessageCommand
-            {
-                Header = simplified ? "媒体线索" : chinese ? "媒體線索" : "Media Clue",
-                Text = simplified ? $"媒体库未匹配到这些网页搜索候选。{names}" : chinese
-                    ? $"館藏未配對到這些網搜候選。{names}" : $"No library matches for these web search candidates. {names}",
-                TimeoutMs = explicitSearch ? null : 9000
-            }, ct);
-        }
-        catch (Exception ex) { logger.LogDebug("Could not display Media Clue message ({Type}).", ex.GetType().Name); }
+        if (string.IsNullOrWhiteSpace(clue) || Capture(userId, clue) is not { } audience) return;
+        _latest.Set(audience.SessionId, clue, new MemoryCacheEntryOptions { Size = 1 });
     }
 
-    internal static string DescribeCandidates(IReadOnlyList<Candidate> candidates)
-    {
-        static string PlainText(string text, int limit) => new string(text.Where(c => !char.IsControl(c)).Take(limit).ToArray())
-            .Trim().Replace('<', '‹').Replace('>', '›');
-        return string.Join(" / ", candidates.Select(candidate =>
-        {
-            var title = PlainText(candidate.Title, 64);
-            var artist = candidate.Kind == "song" ? candidate.PerformerNames.FirstOrDefault() : null;
-            return artist is null ? $"「{title}」" : $"「{title}」 — {PlainText(artist, 48)}";
-        }).Distinct(StringComparer.OrdinalIgnoreCase).Take(3));
-    }
-
-    private string? FindSession(Guid userId)
+    internal SearchAudience? Capture(Guid userId, string clue)
     {
         var principal = context.HttpContext?.User;
         if (principal?.Identity?.IsAuthenticated != true || !Guid.TryParse(principal.FindFirst("Jellyfin-UserId")?.Value, out var authenticatedId) ||
@@ -216,8 +215,89 @@ public sealed class DeviceMessages(IHttpContextAccessor context, ISessionManager
         if (string.IsNullOrWhiteSpace(device) || string.IsNullOrWhiteSpace(client)) return null;
         var matches = sessions.Sessions.Where(session => session.UserId == userId && session.DeviceId == device && session.Client == client &&
             session.SupportedCommands.Contains(GeneralCommandType.DisplayMessage) && session.SessionControllers.Any(controller => controller.IsSessionActive)).Take(2).ToArray();
-        return matches.Length == 1 ? matches[0].Id : null;
+        if (matches.Length != 1) return null;
+        var locale = context.HttpContext?.Request.GetTypedHeaders().AcceptLanguage
+            .OrderByDescending(language => language.Quality ?? 1).FirstOrDefault()?.Value.ToString() ?? string.Empty;
+        var language = locale.StartsWith("zh-Hans", StringComparison.OrdinalIgnoreCase) ||
+            locale.Equals("zh-CN", StringComparison.OrdinalIgnoreCase) || locale.Equals("zh-SG", StringComparison.OrdinalIgnoreCase) ? "zh-Hans" :
+            locale.Equals("zh", StringComparison.OrdinalIgnoreCase) || locale.StartsWith("zh-", StringComparison.OrdinalIgnoreCase) ? "zh-Hant" : "en";
+        return new SearchAudience(matches[0].Id, userId, client, device, clue, language);
     }
 
-    public void Dispose() => _recent.Dispose();
+    internal bool IsCurrent(SearchAudience audience) =>
+        (!_latest.TryGetValue<string>(audience.SessionId, out var clue) || StringComparer.OrdinalIgnoreCase.Equals(clue, audience.Clue)) &&
+        sessions.Sessions.Any(session => session.Id == audience.SessionId && session.UserId == audience.UserId &&
+            session.DeviceId == audience.DeviceId && session.Client == audience.Client &&
+            session.SupportedCommands.Contains(GeneralCommandType.DisplayMessage) && session.SessionControllers.Any(controller => controller.IsSessionActive));
+
+    internal Task NotifyAsync(SearchAudience audience, IReadOnlyList<SongNotice> rows, bool themes, CancellationToken ct)
+    {
+        var formatForWeb = audience.Client.Contains("Web", StringComparison.OrdinalIgnoreCase) ||
+            audience.Client.Contains("Jellyfin Mobile", StringComparison.OrdinalIgnoreCase);
+        return SendAsync(audience, DescribeCandidates(rows, audience.Language, themes, formatForWeb), false, ct);
+    }
+
+    internal Task FailedAsync(SearchAudience audience, MediaClueException error, CancellationToken ct) =>
+        SendAsync(audience, audience.Language switch { "zh-Hant" => error.Message, "zh-Hans" => error.SimplifiedMessage, _ => error.EnglishMessage }, true, ct);
+
+    private async Task SendAsync(SearchAudience audience, string text, bool failure, CancellationToken ct)
+    {
+        if (ct.IsCancellationRequested || !IsCurrent(audience)) return;
+        var key = (audience.SessionId, AiClient.SearchKey(audience.Clue), failure);
+        lock (_gate)
+        {
+            if (_recent.TryGetValue(key, out _)) return;
+            _recent.Set(key, true, new MemoryCacheEntryOptions { Size = 1 });
+        }
+        var header = audience.Language switch { "zh-Hant" => "媒體線索", "zh-Hans" => "媒体线索", _ => "Media Clue" };
+        try
+        {
+            await sessions.SendMessageCommand(audience.SessionId, audience.SessionId, new MessageCommand
+            {
+                Header = $"{header} · {PlainText(audience.Clue, 72)}",
+                Text = text,
+                TimeoutMs = null
+            }, ct);
+        }
+        catch (Exception ex) { logger.LogDebug("Could not display Media Clue message ({Type}).", ex.GetType().Name); }
+    }
+
+    private static string PlainText(string text, int limit) => new string(text.Where(c => !char.IsControl(c)).Take(limit).ToArray())
+        .Trim().Replace('<', '‹').Replace('>', '›');
+
+    internal static string DescribeCandidates(IReadOnlyList<SongNotice> rows, string language, bool themes, bool web = false)
+    {
+        string Local(string traditional, string simplified, string english) => language switch
+        {
+            "zh-Hant" => traditional, "zh-Hans" => simplified, _ => english
+        };
+        if (rows.Count == 0) return Local("網搜完成，未能查證歌名。", "网页搜索完成，未能查证歌名。", "Web search finished without verified song titles.");
+        var lines = new List<string>();
+        if (themes) lines.Add(Local("各季查證到的歌曲與館藏狀態", "各季已查证的歌曲和媒体库状态", "Verified songs by season and library status"));
+        else lines.Add(Local("館藏未配對到這些網搜候選。", "媒体库未匹配到这些网页搜索候选。", "No library matches for these web search candidates."));
+        foreach (var row in rows.OrderBy(row => row.Candidate.Season ?? int.MaxValue).ThenBy(row => row.Candidate.Cour ?? 0))
+        {
+            var candidate = row.Candidate;
+            var title = PlainText(candidate.Title, 200);
+            var artist = candidate.Kind == "song" ? candidate.PerformerNames.FirstOrDefault() : null;
+            var name = artist is null ? $"「{title}」" : $"「{title}」 — {PlainText(artist, 120)}";
+            if (!themes) { lines.Add(name); continue; }
+            var season = candidate.Season is > 0 ? Local($"第 {candidate.Season} 季", $"第 {candidate.Season} 季", $"Season {candidate.Season}") :
+                Local("季別未確認", "季别待确认", "Season unverified");
+            if (candidate.Cour is > 0) season += Local($" 第 {candidate.Cour} 部分", $" 第 {candidate.Cour} 部分", $" Part {candidate.Cour}");
+            var episodes = string.IsNullOrWhiteSpace(candidate.Episodes) ? string.Empty : $" · {PlainText(candidate.Episodes, 48)}";
+            var role = candidate.Role?.ToLowerInvariant() switch { "op" => " · OP", "ed" => " · ED", _ => string.Empty };
+            var status = row.InLibrary ? Local("已收錄", "已收录", "In library") : Local("未配對", "未匹配", "Unmatched");
+            lines.Add($"{season}{role}{episodes} · [{status}] {name}");
+        }
+        if (!web) return string.Join(" • ", lines);
+        var body = string.Join("<br>", lines.Select(line => System.Net.WebUtility.HtmlEncode(line)));
+        return $"<div style=\"max-height:50vh;overflow-y:auto;text-align:start;overflow-wrap:anywhere\">{body}</div>";
+    }
+
+    public void Dispose()
+    {
+        _recent.Dispose();
+        _latest.Dispose();
+    }
 }

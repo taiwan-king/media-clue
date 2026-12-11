@@ -28,7 +28,7 @@ Jellyfin 的網址和原本的 App 可繼續使用。插件執行所需的 AI AP
 
 設定頁依 Jellyfin 的介面語言顯示英文、繁體中文或簡體中文，其他介面語言會顯示英文。
 
-一般片名搜尋走原有流程。網搜服務逾時或回應不支援網搜時，原有的搜尋結果仍可使用。網搜辨認後，支援裝置訊息的 App 可以顯示目前帳號館藏未配對到的候選，最多三筆，歌曲會附歌手。
+一般片名搜尋走原有流程。網搜服務逾時或回應不支援網搜時，原有的搜尋結果仍可使用。OP 或 ED 網搜會按季列出查證到的歌曲。支援網頁對話框的裝置會顯示每首歌手與館藏狀態，已配對的曲目也會出現在原生搜尋結果。網搜預設不限時，選填的時間上限以秒為單位，0 表示不限。同一線索重讀會沿用已處理的結果。
 
 ## 資料流向
 
@@ -42,7 +42,7 @@ GitHub Actions 負責編譯、檢查與封裝。每次主分支更新會產生�
 
 1. Add the [repository URL above](#安裝) in your Jellyfin dashboard. Open the plugin catalog, install **Media Clue**, and restart when prompted. Use the same repository URL for future updates.
 2. In the plugin settings, enter the AI API base URL and key. Load the model list or enter a model ID. Select **Test web search**. After the test succeeds, enable AI web search and save.
-3. Use a clue in Jellyfin search such as `opening theme for Orbit Signal` or `Orbit Signal OP`. Start with `AI ` or `AI:` to explicitly request a web search. Automatic detection recognizes questions and theme-song clues and gives exact library titles priority. Matching items appear in native results. Apps with device messaging can show up to three identified candidates missing from the library, including song performers.
+3. Use a clue in Jellyfin search such as `opening theme for Orbit Signal` or `Orbit Signal OP`. Start with `AI ` or `AI:` to explicitly request a web search. Automatic detection recognizes questions and theme-song clues and gives exact library titles priority. Matching items appear in native results. Theme searches list verified songs by season, with credited performers and library status. Jellyfin Web shows the list in a dismissible dialog. Matches still appear in native search. Web search has no time limit by default. You can optionally set one in seconds, using 0 for unlimited. Reloading the same search reuses its outcome.
 
 The AI provider must offer a Responses API with the `web_search` tool. The settings page follows Jellyfin’s display language for English, Traditional Chinese, and Simplified Chinese. Other interface languages use English.
 
