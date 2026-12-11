@@ -95,10 +95,13 @@ def main():
         config['apiKey'] = ''
         assert field(request('/MediaClue/Models', config, headers), 'Models') == ['mock-web-model']
         assert field(request('/MediaClue/Test', config, headers), 'Title') == FIXTURE_TITLE
-        params = urlencode({'name': 'CI Films', 'collectionType': 'movies', 'paths': '/media', 'refreshLibrary': 'true'})
+        params = urlencode({'name': 'CI Films', 'collectionType': 'movies', 'paths': '/media', 'refreshLibrary': 'false'})
         request('/Library/VirtualFolders?' + params, {'libraryOptions': {'enableInternetProviders': False}}, headers)
+        request('/Library/Refresh', {}, headers)
         base = {'userId': user_id, 'includeItemTypes': 'Movie', 'recursive': 'true', 'limit': 10}
-        for _ in range(40):
+        for attempt in range(45):
+            if attempt == 20:
+                request('/Library/Refresh', {}, headers)
             ordinary = request('/Items?' + urlencode({**base, 'searchTerm': FIXTURE_TITLE}), headers=headers)
             items = field(ordinary, 'Items') or []
             known = next((item for item in items if field(item, 'Name') == FIXTURE_TITLE), None)
@@ -106,7 +109,9 @@ def main():
                 break
             time.sleep(2)
         else:
-            raise RuntimeError('The fixture did not appear in the normal library search.')
+            visible = request('/Items?' + urlencode(base), headers=headers)
+            titles = [field(item, 'Name') for item in field(visible, 'Items') or []]
+            raise RuntimeError(f'The fixture did not appear in the normal library search. Visible titles: {titles}')
         enriched = request('/Items?' + urlencode({**base, 'searchTerm': 'AI astronaut stranded on Mars growing potatoes'}), headers=headers)
         assert any(field(item, 'Id') == field(known, 'Id') for item in field(enriched, 'Items')), enriched
         print('Loaded plugin, saved server-side credentials, listed models, tested web tools, and returned the real library item through native search.', flush=True)
