@@ -315,6 +315,11 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
     internal bool HasOutcome(PluginConfiguration config, Guid userId, string clue, Func<CancellationToken, Task<LibraryTrackHint[]>>? findHints) =>
         TryGetOutcome(WebSlot(config, userId, clue, findHints), out _);
 
+    // True once the web search for this clue has finished with at least one candidate. An empty web answer does not
+    // replace a library match from the knowledge pass.
+    internal bool HasVerifiedOutcome(PluginConfiguration config, Guid userId, string clue) =>
+        TryGetOutcome(WebSlot(config, userId, clue, null), out var outcome) && outcome.Candidates is { Length: > 0 };
+
     // Starts the web search without waiting for it. Nobody waits for it yet, so it is committed: a newer clue from the
     // same device must not stop it as abandoned.
     internal void Prefetch(PluginConfiguration config, Guid userId, string clue, string owner, string reference, string request,
