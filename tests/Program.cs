@@ -104,6 +104,23 @@ Check(endings.Select(song => song.Title).SequenceEqual(knownEndings.Select(song 
 using var partial = Response("completed", JsonSerializer.Serialize(new { candidates = mixedRoles.Skip(1).ToArray(), coverage = audits }, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
 Check(AiClient.ParseResponse(partial.RootElement, scope: ThemeRoles.Ending).All(song => song.CoverageIncomplete),
     "Flag audited season counts that do not match the returned list.");
+using var inconsistent = Response("completed", """
+    {"note":"search complete"}
+    ```json
+    {"candidates":[
+      {"kind":"song","title":"Numbered episode","artist":"Test singer","season":"Season 2","cour":"Part 1",
+       "episodes":12,"role":"op","credit":"OP","sourceUrl":"https://example.org/opening"},
+      {"kind":"song","title":"Listed episodes","artist":"Test singer","season":2,"episodes":[1,3,"5–7"],
+       "artistAliases":"Test alias","role":"op","credit":"オープニングテーマ","sourceUrl":"https://example.org/opening"},
+      {"kind":"song","title":[],"artist":"Unusable"}, false,
+    ],"coverage":[{"season":"Season 2","role":"op","complete":"true","creditedCount":"2 songs","sourceUrl":"https://example.org/opening"}]}
+    ```
+    {"note":"end"}
+    """);
+var recovered = AiClient.ParseResponse(inconsistent.RootElement, scope: ThemeRoles.Opening);
+Check(recovered.Length == 2 && recovered[0].Season == 2 && recovered[0].Cour == 1 && recovered[0].Episodes == "12" &&
+    recovered[1].Episodes == "1, 3, 5–7" && recovered[1].PerformerNames.Contains("Test alias") && recovered.All(row => !row.CoverageIncomplete),
+    "Read usable songs even with optional field variants, padding, invalid rows and a trailing comma.");
 static MemoryStream Events(params object[] events) => new(Encoding.UTF8.GetBytes(
     string.Concat(events.Select(value => "data: " + JsonSerializer.Serialize(value) + "\r\n\r\n"))));
 

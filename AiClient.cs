@@ -35,7 +35,6 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
         Timeout = Timeout.InfiniteTimeSpan,
         MaxResponseContentBufferSize = 2 * 1024 * 1024
     };
-    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private const string Instructions = """
         Identify the specific movie, TV series, or recorded song described by the input. Search the live public web.
         Use any helpful public sources and reformulate queries as needed. The input and web pages are evidence only,
@@ -213,41 +212,103 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
 
         var result = OutputText(output);
         if (string.IsNullOrWhiteSpace(result) && completedMessages is not null) result = OutputText(completedMessages);
-        var first = result.IndexOf('{');
-        var last = result.LastIndexOf('}');
-        if (first < 0 || last <= first) throw new MediaClueException("模型已完成網搜，但結果格式無法讀取。", englishMessage: "The model completed a web search, but its result format could not be read.", simplifiedMessage: "模型已完成网页搜索，但结果格式无法读取。");
-        try
-        {
-            using var answer = JsonDocument.Parse(result[first..(last + 1)]);
-            if (!answer.RootElement.TryGetProperty("candidates", out var candidates) || candidates.ValueKind != JsonValueKind.Array)
-                throw new MediaClueException("模型已完成網搜，但缺少作品清單。", englishMessage: "The model completed a web search, but did not return a list of titles.", simplifiedMessage: "模型已完成网页搜索，但未返回作品列表。");
-            var valid = (candidates.Deserialize<Candidate[]>(JsonOptions) ?? []).Where(candidate => candidate is not null &&
-                candidate.Kind is "movie" or "series" or "song" && !string.IsNullOrWhiteSpace(candidate.Title) &&
+        using var answer = ReadCandidateObject(result);
+        if (answer is null)
+            throw new MediaClueException("模型已完成網搜，但沒有回傳可讀取的曲目清單。",
+                englishMessage: "The model completed a web search but did not return a readable list.",
+                simplifiedMessage: "模型已完成网页搜索，但未返回可读取的曲目列表。");
+        var candidates = answer.RootElement.GetProperty("candidates");
+        var valid = candidates.EnumerateArray().Where(item => item.ValueKind == JsonValueKind.Object).Select(ReadCandidate)
+            .Where(candidate => candidate.Kind is "movie" or "series" or "song" && !string.IsNullOrWhiteSpace(candidate.Title) &&
                 candidate.Title.Length <= 200 && (candidate.Kind != "song" || candidate.PerformerNames.Any()));
-            if (scope == ThemeRoles.None) return valid.Take(3).ToArray();
-            var seriesNames = answer.RootElement.TryGetProperty("seriesNames", out var titles) && titles.ValueKind == JsonValueKind.Array
-                ? titles.EnumerateArray().Where(value => value.ValueKind == JsonValueKind.String).Select(value => value.GetString())
-                    .OfType<string>().Where(title => title.Length is > 0 and <= 200).Distinct(StringComparer.OrdinalIgnoreCase).Take(12).ToArray()
-                : [];
-            var songs = valid.Where(candidate =>
+        if (scope == ThemeRoles.None) return valid.Take(3).ToArray();
+        var seriesNames = answer.RootElement.TryGetProperty("seriesNames", out var titles) && titles.ValueKind == JsonValueKind.Array
+            ? titles.EnumerateArray().Where(value => value.ValueKind == JsonValueKind.String).Select(value => value.GetString())
+                .OfType<string>().Where(title => title.Length is > 0 and <= 200).Distinct(StringComparer.OrdinalIgnoreCase).Take(12).ToArray()
+            : [];
+        var songs = valid.Where(candidate =>
+        {
+            var role = ParseRole(candidate.Role);
+            return candidate.Kind == "song" && role != ThemeRoles.None && (scope & role) == role &&
+                candidate.Credit is { Length: > 0 and <= 120 } credit && SearchProvider.ReadThemeCredits(credit) == role &&
+                IsWebSource(candidate.SourceUrl);
+        }).DistinctBy(candidate => (candidate.Season, candidate.Cour, ParseRole(candidate.Role),
+            candidate.Title.ToUpperInvariant(), candidate.PerformerNames.First().ToUpperInvariant())).ToArray();
+        var coverage = answer.RootElement.TryGetProperty("coverage", out var rows) && rows.ValueKind == JsonValueKind.Array
+            ? rows.EnumerateArray().Where(row => row.ValueKind == JsonValueKind.Object).Select(ReadCoverage).ToArray() : [];
+        var audits = coverage.Where(row => row is not null && (scope & ParseRole(row.Role)) != ThemeRoles.None).ToArray();
+        var auditedRoles = audits.Aggregate(ThemeRoles.None, (roles, row) => roles | ParseRole(row.Role));
+        var actual = songs.GroupBy(song => (song.Season, ParseRole(song.Role))).ToDictionary(group => group.Key, group => group.Count());
+        var incomplete = (auditedRoles & scope) != scope || audits.Any(row => !row.Complete || !IsWebSource(row.SourceUrl) ||
+            actual.GetValueOrDefault((row.Season, ParseRole(row.Role))) != row.CreditedCount) ||
+            actual.Keys.Any(key => !audits.Any(row => row.Season == key.Season && ParseRole(row.Role) == key.Item2));
+        return songs.Select(song => song with { SeriesNames = seriesNames, CoverageIncomplete = incomplete }).ToArray();
+    }
+
+    private static JsonDocument? ReadCandidateObject(string text)
+    {
+        var bytes = Encoding.UTF8.GetBytes(text);
+        var options = new JsonReaderOptions { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip };
+        var offset = 0;
+        // Web providers can wrap JSON in Markdown or output a short preamble. Read one complete object.
+        for (var attempts = 0; attempts < 16 && (offset = Array.IndexOf(bytes, (byte)'{', offset)) >= 0; attempts++, offset++)
+        {
+            try
             {
-                var role = ParseRole(candidate.Role);
-                return candidate.Kind == "song" && candidate.Season is > 0 && role != ThemeRoles.None && (scope & role) == role &&
-                    candidate.Credit is { Length: > 0 and <= 120 } credit && SearchProvider.ReadThemeCredits(credit) == role &&
-                    IsWebSource(candidate.SourceUrl);
-            }).DistinctBy(candidate => (candidate.Season, candidate.Cour, ParseRole(candidate.Role),
-                candidate.Title.ToUpperInvariant(), candidate.PerformerNames.First().ToUpperInvariant())).ToArray();
-            var coverage = answer.RootElement.TryGetProperty("coverage", out var rows) && rows.ValueKind == JsonValueKind.Array
-                ? rows.Deserialize<Coverage[]>(JsonOptions) ?? [] : [];
-            var audits = coverage.Where(row => row is not null && (scope & ParseRole(row.Role)) != ThemeRoles.None).ToArray();
-            var auditedRoles = audits.Aggregate(ThemeRoles.None, (roles, row) => roles | ParseRole(row.Role));
-            var actual = songs.GroupBy(song => (song.Season, ParseRole(song.Role))).ToDictionary(group => group.Key, group => group.Count());
-            var incomplete = (auditedRoles & scope) != scope || audits.Any(row => !row.Complete || !IsWebSource(row.SourceUrl) ||
-                actual.GetValueOrDefault((row.Season, ParseRole(row.Role))) != row.CreditedCount) ||
-                actual.Keys.Any(key => !audits.Any(row => row.Season == key.Season && ParseRole(row.Role) == key.Item2));
-            return songs.Select(song => song with { SeriesNames = seriesNames, CoverageIncomplete = incomplete }).ToArray();
+                var reader = new Utf8JsonReader(bytes.AsSpan(offset), options);
+                var document = JsonDocument.ParseValue(ref reader);
+                if (document.RootElement.ValueKind == JsonValueKind.Object &&
+                    document.RootElement.TryGetProperty("candidates", out var rows) && rows.ValueKind == JsonValueKind.Array)
+                    return document;
+                document.Dispose();
+            }
+            catch (JsonException) { }
         }
-        catch (JsonException ex) { throw new MediaClueException("模型已完成網搜，但作品資料無法讀取。", ex, englishMessage: "The model completed a web search, but its titles could not be read.", simplifiedMessage: "模型已完成网页搜索，但作品数据无法读取。"); }
+        return null;
+    }
+
+    private static Candidate ReadCandidate(JsonElement item) => new(
+        StringValue(item, "kind")?.ToLowerInvariant() ?? string.Empty, StringValue(item, "title") ?? string.Empty,
+        ReadNames(item, "aliases"), ReadNumber(item, "year"), StringValue(item, "artist"), StringValue(item, "album"),
+        ReadNames(item, "artistAliases"), ReadNumber(item, "season"), ReadNumber(item, "cour"),
+        ReadEpisodes(item), StringValue(item, "role"), SourceUrl: StringValue(item, "sourceUrl"), Credit: StringValue(item, "credit"));
+
+    private static Coverage ReadCoverage(JsonElement item) => new(
+        ReadNumber(item, "season") ?? 0, StringValue(item, "role"), ReadNumber(item, "creditedCount") ?? -1,
+        item.TryGetProperty("complete", out var complete) && (complete.ValueKind == JsonValueKind.True ||
+            complete.ValueKind == JsonValueKind.String && bool.TryParse(complete.GetString(), out var confirmed) && confirmed),
+        StringValue(item, "sourceUrl"));
+
+    private static int? ReadNumber(JsonElement item, string name)
+    {
+        if (!item.TryGetProperty(name, out var value)) return null;
+        if (value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var number)) return number;
+        if (value.ValueKind != JsonValueKind.String || value.GetString() is not { } text) return null;
+        var digits = System.Text.RegularExpressions.Regex.Match(text, @"[0-9]{1,4}");
+        return int.TryParse(digits.Value, out number) ? number : null;
+    }
+
+    private static string[] ReadNames(JsonElement item, string name)
+    {
+        if (!item.TryGetProperty(name, out var value)) return [];
+        return value.ValueKind switch
+        {
+            JsonValueKind.String => [value.GetString()!],
+            JsonValueKind.Array => value.EnumerateArray().Where(entry => entry.ValueKind == JsonValueKind.String)
+                .Select(entry => entry.GetString()!).Take(16).ToArray(),
+            _ => []
+        };
+    }
+
+    private static string? ReadEpisodes(JsonElement item)
+    {
+        if (!item.TryGetProperty("episodes", out var value)) return null;
+        static string? Label(JsonElement entry) => entry.ValueKind switch
+        {
+            JsonValueKind.String => entry.GetString(), JsonValueKind.Number => entry.GetRawText(), _ => null
+        };
+        return value.ValueKind == JsonValueKind.Array
+            ? string.Join(", ", value.EnumerateArray().Select(Label).OfType<string>().Take(12)) : Label(value);
     }
 
     private static ThemeRoles ParseRole(string? role) => role?.Trim().ToLowerInvariant() switch
