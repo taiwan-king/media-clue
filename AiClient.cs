@@ -18,8 +18,8 @@ public sealed class MediaClueException(string message, Exception? inner = null, 
 }
 
 internal sealed record Candidate(string Kind, string Title, string[]? Aliases, int? Year, string? Artist, string? Album,
-    string[]? ArtistAliases = null, int? Season = null, int? Cour = null, string? Episodes = null,
-    string? Role = null, string[]? SeriesNames = null, string? SourceUrl = null, string? Credit = null, bool CoverageIncomplete = false)
+    string[]? ArtistAliases = null, int? Season = null, int? Cour = null, string? Role = null,
+    string[]? SeriesNames = null, string? SourceUrl = null, string? Credit = null)
 {
     public IEnumerable<string> Names => new[] { Title }.Concat(Aliases ?? []).Where(x => !string.IsNullOrWhiteSpace(x) && x.Length <= 200)
         .Distinct(StringComparer.OrdinalIgnoreCase).Take(4);
@@ -46,7 +46,7 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
         for the version actually used. A cover explicitly credited on the requested episode counts as that version.
         Return only JSON with this shape: {"seriesNames":[],"candidates":[{"kind":"movie|series|song",
         "title":"release title","aliases":[],"year":null,"artist":null,"artistAliases":[],"album":null,
-        "season":null,"cour":null,"episodes":null,"role":null}]}.
+        "season":null,"cour":null,"role":null}]}.
         """;
     private const string GeneralInstructions = "\nReturn at most three corroborated candidates, ranked by evidence.";
     private const string ThemeInstructions = """
@@ -59,12 +59,9 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
         Exclude inserts, unaired entries and the opposite role. A song merely heard over credits needs an official
         special-theme credit. Follow requested seasons or episodes and preserve the credited performance.
         Use the existing JSON fields plus sourceUrl (public source) and credit (short exact role label, e.g. ED,
-        OP, エンディングテーマ). Put original and localized names in seriesNames. At the top level also include
-        coverage: [{"season":1,"role":"op or ed","creditedCount":3,"complete":true,"sourceUrl":"https://..."}].
-        A coverage row is for one season and role, counting regular and official special themes within scope.
-        If the official count is uncertain, set complete to false. Return concise JSON only once verification finishes.
+        OP, エンディングテーマ). Put original and localized names in seriesNames. Return compact JSON containing
+        only the requested fields after confirming the list against the role-specific credits and track counts.
         """;
-    private sealed record Coverage(int Season, string? Role, int CreditedCount, bool Complete, string? SourceUrl);
     private sealed record SearchOutcome(Candidate[]? Candidates, MediaClueException? Error);
     private readonly MemoryCache _cache = new(new MemoryCacheOptions { SizeLimit = 512 });
     private readonly ConcurrentDictionary<(PluginConfiguration Config, Guid UserId, string Key), Lazy<Task<SearchOutcome>>> _pending = new();
@@ -254,15 +251,7 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
                 IsWebSource(candidate.SourceUrl);
         }).DistinctBy(candidate => (candidate.Season, candidate.Cour, ParseRole(candidate.Role),
             candidate.Title.ToUpperInvariant(), candidate.PerformerNames.First().ToUpperInvariant())).ToArray();
-        var coverage = answer.RootElement.TryGetProperty("coverage", out var rows) && rows.ValueKind == JsonValueKind.Array
-            ? rows.EnumerateArray().Where(row => row.ValueKind == JsonValueKind.Object).Select(ReadCoverage).ToArray() : [];
-        var audits = coverage.Where(row => row is not null && (scope & ParseRole(row.Role)) != ThemeRoles.None).ToArray();
-        var auditedRoles = audits.Aggregate(ThemeRoles.None, (roles, row) => roles | ParseRole(row.Role));
-        var actual = songs.GroupBy(song => (song.Season, ParseRole(song.Role))).ToDictionary(group => group.Key, group => group.Count());
-        var incomplete = (auditedRoles & scope) != scope || audits.Any(row => !row.Complete || !IsWebSource(row.SourceUrl) ||
-            actual.GetValueOrDefault((row.Season, ParseRole(row.Role))) != row.CreditedCount) ||
-            actual.Keys.Any(key => !audits.Any(row => row.Season == key.Season && ParseRole(row.Role) == key.Item2));
-        return songs.Select(song => song with { SeriesNames = seriesNames, CoverageIncomplete = incomplete }).ToArray();
+        return songs.Select(song => song with { SeriesNames = seriesNames }).ToArray();
     }
 
     private static JsonDocument? ReadCandidateObject(string text)
@@ -291,13 +280,7 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
         StringValue(item, "kind")?.ToLowerInvariant() ?? string.Empty, StringValue(item, "title") ?? string.Empty,
         ReadNames(item, "aliases"), ReadNumber(item, "year"), StringValue(item, "artist"), StringValue(item, "album"),
         ReadNames(item, "artistAliases"), ReadNumber(item, "season"), ReadNumber(item, "cour"),
-        ReadEpisodes(item), StringValue(item, "role"), SourceUrl: StringValue(item, "sourceUrl"), Credit: StringValue(item, "credit"));
-
-    private static Coverage ReadCoverage(JsonElement item) => new(
-        ReadNumber(item, "season") ?? 0, StringValue(item, "role"), ReadNumber(item, "creditedCount") ?? -1,
-        item.TryGetProperty("complete", out var complete) && (complete.ValueKind == JsonValueKind.True ||
-            complete.ValueKind == JsonValueKind.String && bool.TryParse(complete.GetString(), out var confirmed) && confirmed),
-        StringValue(item, "sourceUrl"));
+        StringValue(item, "role"), SourceUrl: StringValue(item, "sourceUrl"), Credit: StringValue(item, "credit"));
 
     private static int? ReadNumber(JsonElement item, string name)
     {
@@ -318,17 +301,6 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
                 .Select(entry => entry.GetString()!).Take(16).ToArray(),
             _ => []
         };
-    }
-
-    private static string? ReadEpisodes(JsonElement item)
-    {
-        if (!item.TryGetProperty("episodes", out var value)) return null;
-        static string? Label(JsonElement entry) => entry.ValueKind switch
-        {
-            JsonValueKind.String => entry.GetString(), JsonValueKind.Number => entry.GetRawText(), _ => null
-        };
-        return value.ValueKind == JsonValueKind.Array
-            ? string.Join(", ", value.EnumerateArray().Select(Label).OfType<string>().Take(12)) : Label(value);
     }
 
     private static ThemeRoles ParseRole(string? role) => role?.Trim().ToLowerInvariant() switch
