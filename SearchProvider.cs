@@ -75,6 +75,9 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
             ? token => FindTrackHintsAsync(database, id, show, token)
             : null;
         BaseItem? ReadVisible(Guid itemId) => library.GetItemById<BaseItem>(itemId, user);
+        void Note(string route, Candidate[] found, int matched, MediaClueException? error = null) =>
+            ai.Record(new ClueRecord(DateTimeOffset.UtcNow, clue, route, ClueRecord.Describe(found), ClueRecord.SourcesOf(found), matched,
+            (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, error?.Message, error?.EnglishMessage));
         ai.NoteSearch(owner, clue);
         try
         {
@@ -91,6 +94,9 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
             }
             logger.LogInformation("Media Clue {Search} request {Request}: {Client} {ClientVersion}, item types {ItemTypes}, limited to library {Scoped}.",
                 reference, request, client, version, string.Join(",", kinds), query.ParentId is { } parentId && parentId != Guid.Empty);
+            // Optional: start the web search with the knowledge pass, so titles the model does not know are found sooner.
+            if (!themes && config.ParallelWebSearch && !ai.HasOutcome(config, id, clue, null))
+                ai.Prefetch(config, id, clue, owner, reference, request, null);
             if (!themes)
             {
                 // Well-known works rarely need the web. The library match is the check on the model's answer.
@@ -101,6 +107,7 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
                     if (known.Count > 0)
                     {
                         var hits = known.Take(Math.Clamp(query.Limit ?? 12, 1, 30)).ToArray();
+                        Note("knowledge", recalled, hits.Length);
                         logger.LogInformation("Media Clue {Search} request {Request}: knowledge pass found {MatchCount} library matches; web search not needed.",
                             reference, request, hits.Length);
                         return hits;
@@ -123,6 +130,7 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
                     if (known.Count > 0)
                     {
                         var hits = known.Take(Math.Max(1, query.Limit ?? int.MaxValue)).ToArray();
+                        Note("quick", quick, hits.Length);
                         logger.LogInformation("Media Clue {Search} request {Request}: quick theme pass found {MatchCount} library matches; full verification continues in the background.",
                             reference, request, hits.Length);
                         return hits;
@@ -138,6 +146,7 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
             var matches = await LookupAsync(database, query, candidates, kinds, ReadVisible, ct);
             var limitCount = themes ? Math.Max(1, query.Limit ?? int.MaxValue) : Math.Clamp(query.Limit ?? 12, 1, 30);
             var results = matches.Take(limitCount).ToArray();
+            Note("web", candidates, results.Length);
             logger.LogInformation("Media Clue {Search} request {Request}: {CandidateCount} accepted AI candidates, {MatchCount} library matches in {Milliseconds:F0} ms.",
                 reference, request, candidates.Length, results.Length, Stopwatch.GetElapsedTime(matchStart).TotalMilliseconds);
             return results;
@@ -149,6 +158,7 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
         }
         catch (MediaClueException ex)
         {
+            Note("error", [], 0, ex);
             logger.LogInformation("Media Clue {Search} request {Request}: could not return AI results. {Reason}", reference, request, ex.EnglishMessage);
             return [];
         }
@@ -219,7 +229,7 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
             }, ct);
             var hints = new List<LibraryTrackHint>();
             var seen = new HashSet<Guid>();
-            foreach (var item in albums)
+            foreach (var item in albums.TakeWhile(_ => hints.Count < 16))
             {
                 ct.ThrowIfCancellationRequested();
                 if (library.GetItemById<BaseItem>(item.ItemId, user) is not { } album || !WithinSeries(album.Name, series)) continue;
@@ -235,8 +245,23 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
                         string.IsNullOrWhiteSpace(audio.Name) || !seen.Add(audio.Id)) continue;
                     hints.Add(new LibraryTrackHint(Short(audio.Name), audio.Artists.Where(artist => !string.IsNullOrWhiteSpace(artist))
                         .Take(4).Select(Short).ToArray(), Short(album.Name)));
-                    if (hints.Count == 16) return hints.ToArray();
+                    if (hints.Count == 16) break;
                 }
+            }
+            // Single files outside a related album, such as downloads named after the work.
+            var loose = await database.SearchAsync(new SearchProviderQuery
+            {
+                SearchTerm = series, UserId = userId, IncludeItemTypes = [BaseItemKind.Audio], Limit = 24
+            }, ct);
+            foreach (var item in loose)
+            {
+                if (hints.Count >= 24) break;
+                ct.ThrowIfCancellationRequested();
+                if (library.GetItemById<Audio>(item.ItemId, user) is not { } audio || string.IsNullOrWhiteSpace(audio.Name) ||
+                    seen.Contains(audio.Id) || !NamedForSeries(audio, series)) continue;
+                seen.Add(audio.Id);
+                hints.Add(new LibraryTrackHint(Short(audio.Name), audio.Artists.Where(artist => !string.IsNullOrWhiteSpace(artist))
+                    .Take(4).Select(Short).ToArray(), Short(audio.Album ?? string.Empty)));
             }
             return hints.ToArray();
         }
@@ -259,15 +284,19 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
         if (string.IsNullOrEmpty(query) || query.Length > 600) return null;
         if (HasAiPrefix(query))
         {
-            var clue = query[3..].Trim();
+            var clue = query[PrefixLength(query)..].Trim();
             return clue.Length >= 3 ? clue : null;
         }
         return auto && (IsThemeClue(query) || query.Length >= 8 && (query.EndsWith('?') || query.EndsWith('？') ||
             CluePhrases.Any(text => query.Contains(text, StringComparison.OrdinalIgnoreCase)))) ? query : null;
     }
 
-    private static bool HasAiPrefix(string query) => query.StartsWith("AI ", StringComparison.OrdinalIgnoreCase) ||
-        query.StartsWith("AI:", StringComparison.OrdinalIgnoreCase) || query.StartsWith("AI：", StringComparison.OrdinalIgnoreCase);
+    private static bool HasAiPrefix(string query) => PrefixLength(query) > 0;
+
+    // "AI " (or "AI:") and a leading question mark both start a search explicitly.
+    private static int PrefixLength(string query) =>
+        query.StartsWith("AI ", StringComparison.OrdinalIgnoreCase) || query.StartsWith("AI:", StringComparison.OrdinalIgnoreCase) ||
+        query.StartsWith("AI：", StringComparison.OrdinalIgnoreCase) ? 3 : query.StartsWith('?') || query.StartsWith('？') ? 1 : 0;
 
     internal static bool IsThemeClue(string query) => GetThemeRoles(query) != ThemeRoles.None;
 
@@ -361,9 +390,12 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
         if (candidate.PerformerNames.Any(name => audio.AlbumArtists.Any(artist => SameCredit(name, artist)))) return true;
         // Album-wide credits can describe a different track. For untagged tracks, use the verified work or album.
         if (Same(candidate.Album, audio.Album)) return true;
-        var folders = audio.Path?.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries).SkipLast(1).TakeLast(3) ?? [];
-        return candidate.SeriesNames?.Any(series => WithinSeries(audio.Album, series) || folders.Any(folder => WithinSeries(folder, series))) == true;
+        return candidate.SeriesNames?.Any(series => WithinSeries(audio.Album, series) || NamedForSeries(audio, series)) == true;
     }
+
+    // A loose recording can carry the work in its own name or in a nearby folder.
+    private static bool NamedForSeries(Audio audio, string series) => WithinSeries(audio.Name, series) ||
+        (audio.Path?.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries).SkipLast(1).TakeLast(3) ?? []).Any(folder => WithinSeries(folder, series));
 
     private static bool SameCredit(string name, string? local)
     {

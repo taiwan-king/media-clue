@@ -10,16 +10,19 @@ async function verifyLocale(locale, expected) {
   const status = {};
   const modelButton = { addEventListener() {} };
   const testButton = { addEventListener(_event, listener) { this.click = listener; } };
+  const element = props => ({ addEventListener() {}, checkValidity: () => true, ...props });
   const form = {
     elements: {
-      ApiUrl: { value: 'https://example.org/v1' }, ApiKey: { value: '' }, Model: { value: 'sample-model' },
-      Enabled: { checked: true }, AutoDetect: { checked: true },
-      TimeoutSeconds: { value: '12' }, ClearKey: { checked: false }, ModelSelect: { addEventListener() {} }
+      ApiUrl: element({ value: 'https://example.org/v1' }), ApiKey: element({ value: '' }), Model: element({ value: 'sample-model' }),
+      Enabled: element({ checked: true }), AutoDetect: element({ checked: true }), ParallelWebSearch: element({ checked: false }),
+      ReasoningEffort: element({ value: '' }), SearchContextSize: element({ value: '' }),
+      TimeoutSeconds: element({ value: '12' }), ClearKey: element({ checked: false }), ModelSelect: element({})
     },
     addEventListener() {},
     reportValidity: () => true
   };
-  const nodes = { form, '#mcStatus': status, '#mcKeyStatus': {}, '#mcModels': modelButton, '#mcTest': testButton };
+  const nodes = { form, '#mcStatus': status, '#mcKeyStatus': {}, '#mcModels': modelButton, '#mcTest': testButton,
+    '#mcRecent': {}, '#mcRecentLoad': { addEventListener() {} } };
   const page = { querySelector: key => nodes[key], querySelectorAll: () => labels, addEventListener() {} };
   const context = {
     document: { documentElement: { lang: locale }, getElementById: () => page },

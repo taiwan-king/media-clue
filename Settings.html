@@ -2,12 +2,12 @@
 <html lang="en">
 <head><meta charset="utf-8"><title>Media Clue</title></head>
 <body>
-<div id="MediaCluePage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-select,emby-checkbox">
-  <div data-role="content"><div class="content-primary">
+  <div id="MediaCluePage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-select,emby-checkbox">
+    <div data-role="content"><div class="content-primary">
     <h1 data-i18n="title">Media Clue</h1>
-    <p data-i18n="description">Describe a movie, series, or song. Media Clue searches the web and finds matching items in your Jellyfin library.</p>
+    <p data-i18n="description">Describe a movie, series, or song. Media Clue identifies it with AI and finds matching items in your Jellyfin library.</p>
     <form id="MediaClueForm">
-      <label class="emby-checkbox-label"><input name="Enabled" type="checkbox" is="emby-checkbox"><span data-i18n="enabled">Enable AI web search</span></label>
+      <h2 data-i18n="stepConnect">1. Connect an AI service</h2>
       <div class="inputContainer">
         <label for="mcApiUrl">AI API URL</label>
         <input name="ApiUrl" id="mcApiUrl" type="url" is="emby-input" required placeholder="https://api.openai.com/v1">
@@ -26,182 +26,359 @@
       <div class="inputContainer">
         <label for="mcModel" data-i18n="modelId">Model ID</label>
         <input name="Model" id="mcModel" type="text" is="emby-input" maxlength="200" placeholder="Enter a model ID manually">
+        <div class="fieldDescription" data-i18n="modelHelp">Models load automatically after you enter the URL and key.</div>
       </div>
+      <h2 data-i18n="stepSearch">2. Search behavior</h2>
       <div class="inputContainer">
-        <label for="mcTimeout" data-i18n="timeout">Optional web search limit (seconds, 0 for unlimited)</label>
+        <label for="mcTimeout" data-i18n="timeout">Search wait limit (seconds, 0 for unlimited)</label>
         <input name="TimeoutSeconds" id="mcTimeout" type="number" is="emby-input" min="0" max="3600" placeholder="0">
+        <div class="fieldDescription" data-i18n="timeoutHelp"></div>
       </div>
-      <label class="emby-checkbox-label"><input name="AutoDetect" type="checkbox" is="emby-checkbox"><span data-i18n="autoDetect">Recognize clues automatically. To start a search explicitly, begin with AI and a space.</span></label>
+      <label class="emby-checkbox-label"><input name="AutoDetect" type="checkbox" is="emby-checkbox"><span data-i18n="autoDetect">Recognize clues automatically</span></label>
+      <div class="fieldDescription" data-i18n="autoDetectHelp"></div>
+      <label class="emby-checkbox-label"><input name="ParallelWebSearch" type="checkbox" is="emby-checkbox"><span data-i18n="parallel">Start the web search together with the knowledge check</span></label>
+      <div class="fieldDescription" data-i18n="parallelHelp"></div>
+      <div class="selectContainer">
+        <label for="mcEffort" data-i18n="reasoningEffort">Reasoning effort</label>
+        <select name="ReasoningEffort" id="mcEffort" is="emby-select">
+          <option value="" data-i18n="useDefault">Service default</option>
+          <option value="minimal">minimal</option>
+          <option value="low">low</option>
+          <option value="medium">medium</option>
+          <option value="high">high</option>
+        </select>
+      </div>
+      <div class="selectContainer">
+        <label for="mcContext" data-i18n="searchContextSize">Web search context size</label>
+        <select name="SearchContextSize" id="mcContext" is="emby-select">
+          <option value="" data-i18n="useDefault">Service default</option>
+          <option value="low">low</option>
+          <option value="medium">medium</option>
+          <option value="high">high</option>
+        </select>
+        <div class="fieldDescription" data-i18n="tuningHelp"></div>
+      </div>
+      <h2 data-i18n="stepEnable">3. Test and enable</h2>
+      <button id="mcTest" type="button" is="emby-button" class="raised emby-button" data-i18n="test">Test web search</button>
+      <label class="emby-checkbox-label"><input name="Enabled" type="checkbox" is="emby-checkbox"><span data-i18n="enabled">Enable AI web search</span></label>
+      <div class="fieldDescription" data-i18n="enabledHelp"></div>
       <div style="margin-top:1.5em">
-        <button id="mcTest" type="button" is="emby-button" class="raised emby-button" data-i18n="test">Test web search</button>
         <button type="submit" is="emby-button" class="raised button-submit emby-button" data-i18n="save">Save</button>
       </div>
       <p id="mcStatus" role="status" aria-live="polite"></p>
     </form>
-  </div></div>
-  <script>
-  (function () {
-    const page = document.getElementById('MediaCluePage');
-    const form = page.querySelector('form');
-    const fields = form.elements;
-    const status = page.querySelector('#mcStatus');
-    const keyStatus = page.querySelector('#mcKeyStatus');
-    const copy = {
-      "en": {
-        title: "Media Clue",
-        description: "Describe a movie, series, or song. Media Clue searches the web and finds matching items in your Jellyfin library.",
-        enabled: "Enable AI web search",
-        apiKey: "AI API key",
-        clearKey: "Clear the saved key",
-        availableModels: "Available models",
-        loadFirst: "Load models first",
-        loadModels: "Load models",
-        modelId: "Model ID",
-        modelPlaceholder: "Enter a model ID manually",
-        timeout: "Optional web search limit (seconds, 0 for unlimited)",
-        autoDetect: "Recognize clues automatically. To start a search explicitly, begin with AI and a space.",
-        test: "Test web search",
-        save: "Save",
-        requestFailed: "Request failed. Check your Jellyfin administrator access and AI API settings.",
-        savedKey: "API key saved. Leave this field blank to keep it.",
-        missingKey: "No API key saved.",
-        loadingModels: "Loading models…",
-        chooseModel: "Choose a model",
-        modelsReady: "Models loaded ({count}). Choose one to test web search.",
-        noModels: "No models were listed. Enter a model ID manually.",
-        testing: "Checking whether the model can search the web…",
-        testSucceeded: "Web search succeeded. Identified “{title}”.",
-        saving: "Saving settings…",
-        saved: "Settings saved."
-      },
-      "zh-Hant": {
-        title: "媒體線索",
-        description: "描述電影、影集或歌曲，媒體線索會上網辨認，再從 Jellyfin 館藏找出符合項目。",
-        enabled: "啟用 AI 網搜",
-        apiKey: "AI API 金鑰",
-        clearKey: "清除已儲存的金鑰",
-        availableModels: "可選模型",
-        loadFirst: "請先載入模型",
-        loadModels: "載入模型",
-        modelId: "模型 ID",
-        modelPlaceholder: "可手動輸入模型 ID",
-        timeout: "網搜時間上限（選填，0 表示不限）",
-        autoDetect: "自動辨識問句，也可在開頭輸入 AI 加空格啟動",
-        test: "測試網搜",
-        save: "儲存",
-        requestFailed: "無法完成要求。請確認 Jellyfin 管理員權限與 AI API 設定。",
-        savedKey: "金鑰已儲存。留空沿用原金鑰。",
-        missingKey: "尚未儲存金鑰。",
-        loadingModels: "載入模型清單…",
-        chooseModel: "選擇模型",
-        modelsReady: "已載入 {count} 個模型。選擇後可測試網搜。",
-        noModels: "沒有可列出的模型，可手動輸入模型 ID。",
-        testing: "正在測試模型是否能上網搜尋…",
-        testSucceeded: "網搜成功，辨認結果為《{title}》。",
-        saving: "儲存設定中…",
-        saved: "已儲存設定。"
-      },
-      "zh-Hans": {
-        title: "媒体线索",
-        description: "描述电影、剧集或歌曲，媒体线索会搜索网页，再从 Jellyfin 媒体库中查找匹配项目。",
-        enabled: "启用 AI 网页搜索",
-        apiKey: "AI API 密钥",
-        clearKey: "清除已保存的密钥",
-        availableModels: "可用模型",
-        loadFirst: "请先加载模型",
-        loadModels: "加载模型",
-        modelId: "模型 ID",
-        modelPlaceholder: "可手动输入模型 ID",
-        timeout: "网页搜索时间上限（选填，0 表示不限）",
-        autoDetect: "自动识别问句，也可在开头输入 AI 加空格启动",
-        test: "测试网页搜索",
-        save: "保存",
-        requestFailed: "无法完成请求。请检查 Jellyfin 管理员权限和 AI API 设置。",
-        savedKey: "密钥已保存。留空以继续使用现有密钥。",
-        missingKey: "尚未保存密钥。",
-        loadingModels: "正在加载模型列表…",
-        chooseModel: "选择模型",
-        modelsReady: "已加载 {count} 个模型。选择后可测试网页搜索。",
-        noModels: "没有可列出的模型，可手动输入模型 ID。",
-        testing: "正在测试模型是否能搜索网页…",
-        testSucceeded: "网页搜索成功，识别结果为《{title}》。",
-        saving: "正在保存设置…",
-        saved: "设置已保存。"
+    <h2 data-i18n="recentTitle">Recent AI clues</h2>
+    <p class="fieldDescription" data-i18n="recentHelp"></p>
+    <button id="mcRecentLoad" type="button" is="emby-button" class="raised emby-button" data-i18n="recentLoad">Refresh</button>
+    <div id="mcRecent" style="overflow-x:auto;margin-top:1em"></div>
+    </div></div>
+    <script>
+    (function () {
+      const page = document.getElementById('MediaCluePage');
+      const form = page.querySelector('form');
+      const fields = form.elements;
+      const status = page.querySelector('#mcStatus');
+      const keyStatus = page.querySelector('#mcKeyStatus');
+      const recent = page.querySelector('#mcRecent');
+      const modelButton = page.querySelector('#mcModels');
+      const copy = {
+        "en": {
+          title: "Media Clue",
+          description: "Describe a movie, series, or song. Media Clue identifies it with AI and finds matching items in your Jellyfin library.",
+          stepConnect: "1. Connect an AI service",
+          apiKey: "AI API key",
+          clearKey: "Clear the saved key",
+          availableModels: "Available models",
+          loadFirst: "Load models first",
+          loadModels: "Load models",
+          modelId: "Model ID",
+          modelPlaceholder: "Enter a model ID manually",
+          modelHelp: "Models load automatically after you enter the URL and key.",
+          stepSearch: "2. Search behavior",
+          timeout: "Search wait limit (seconds, 0 for unlimited)",
+          timeoutHelp: "How long the search screen waits for AI. A search past the limit keeps running in the background; search the same clue again to see its result. Without a limit, a search that gets no answer from the AI service for 15 minutes is stopped.",
+          autoDetect: "Recognize clues automatically",
+          autoDetectHelp: "A search goes to AI when it asks for an opening or ending theme (OP, ED, opening theme…), or when it has at least 8 characters and ends with a question mark or contains a phrase such as “which movie” or “what song”. To send any search to AI, start it with ? or with AI and a space.",
+          parallel: "Start the web search together with the knowledge check",
+          parallelHelp: "Titles the model does not know are found sooner, but every clue also uses a web search, even when the model already knew the answer.",
+          reasoningEffort: "Reasoning effort",
+          searchContextSize: "Web search context size",
+          useDefault: "Service default",
+          tuningHelp: "Lower values are usually faster. Not every AI service supports these options; return them to the default if searches fail.",
+          stepEnable: "3. Test and enable",
+          test: "Test web search",
+          enabled: "Enable AI web search",
+          enabledHelp: "A successful test turns this on. Save to apply.",
+          save: "Save",
+          recentTitle: "Recent AI clues",
+          recentHelp: "The last 50 clues sent to AI since the server started: what AI identified, its sources, and whether your library had a match. Kept in memory only.",
+          recentLoad: "Refresh",
+          recentEmpty: "No AI clues yet.",
+          recentNone: "Nothing identified",
+          recentTime: "Time",
+          recentClue: "Clue",
+          recentRoute: "Answered by",
+          recentCandidates: "AI identified",
+          recentMatches: "Library matches · time",
+          route_knowledge: "Model knowledge",
+          route_quick: "Quick theme check",
+          route_web: "Web search",
+          route_error: "Failed",
+          requestFailed: "Request failed. Check your Jellyfin administrator access and AI API settings.",
+          savedKey: "API key saved. Leave this field blank to keep it.",
+          missingKey: "No API key saved.",
+          loadingModels: "Loading models…",
+          chooseModel: "Choose a model",
+          modelsReady: "Models loaded ({count}). Choose one to test web search.",
+          noModels: "No models were listed. Enter a model ID manually.",
+          testing: "Checking whether the model can search the web…",
+          testSucceeded: "Web search succeeded in {seconds} s and identified “{title}”. AI web search is now turned on; save to apply.",
+          saving: "Saving settings…",
+          saved: "Settings saved."
+        },
+        "zh-Hant": {
+          title: "媒體線索",
+          description: "描述電影、影集或歌曲，媒體線索會用 AI 辨認，再從 Jellyfin 館藏找出符合項目。",
+          stepConnect: "1. 連接 AI 服務",
+          apiKey: "AI API 金鑰",
+          clearKey: "清除已儲存的金鑰",
+          availableModels: "可選模型",
+          loadFirst: "請先載入模型",
+          loadModels: "載入模型",
+          modelId: "模型 ID",
+          modelPlaceholder: "可手動輸入模型 ID",
+          modelHelp: "填好網址和金鑰後，會自動載入模型清單。",
+          stepSearch: "2. 搜尋方式",
+          timeout: "搜尋等待上限（秒，0 表示不限）",
+          timeoutHelp: "搜尋畫面最多等 AI 多久。超過上限時畫面先返回，搜尋會在背景繼續完成，再搜一次同一線索就能看到結果。不限時的情況下，AI 服務 15 分鐘都沒有回應的搜尋會被停止。",
+          autoDetect: "自動辨識問句",
+          autoDetectHelp: "符合任一條件就會交給 AI：問片頭曲、片尾曲、主題曲或 OP、ED；或至少 8 個字，且以問號結尾，或含有「哪部」「有一部」「劇情是」等片語。想直接交給 AI，在開頭輸入 ? 或 AI 加空格即可。",
+          parallel: "知識判斷與網搜同時開始",
+          parallelHelp: "模型不認得的作品會更快找到，但每個線索都會多用一次網搜，即使模型其實已經知道答案。",
+          reasoningEffort: "推理強度",
+          searchContextSize: "網搜內容量",
+          useDefault: "使用服務預設值",
+          tuningHelp: "數值越低通常越快。不是每家 AI 服務都支援這兩個選項，搜尋失敗時請改回預設值。",
+          stepEnable: "3. 測試並啟用",
+          test: "測試網搜",
+          enabled: "啟用 AI 網搜",
+          enabledHelp: "測試成功會自動勾選，按「儲存」後生效。",
+          save: "儲存",
+          recentTitle: "最近的 AI 線索",
+          recentHelp: "伺服器啟動後最近 50 個交給 AI 的線索：AI 判斷成什麼、依據的來源，以及館藏有沒有命中。只保存在記憶體。",
+          recentLoad: "重新整理",
+          recentEmpty: "目前還沒有 AI 線索。",
+          recentNone: "沒有辨認出結果",
+          recentTime: "時間",
+          recentClue: "線索",
+          recentRoute: "回答方式",
+          recentCandidates: "AI 判斷",
+          recentMatches: "館藏命中 · 耗時",
+          route_knowledge: "模型知識",
+          route_quick: "主題曲快速判斷",
+          route_web: "網搜",
+          route_error: "失敗",
+          requestFailed: "無法完成要求。請確認 Jellyfin 管理員權限與 AI API 設定。",
+          savedKey: "金鑰已儲存。留空沿用原金鑰。",
+          missingKey: "尚未儲存金鑰。",
+          loadingModels: "載入模型清單…",
+          chooseModel: "選擇模型",
+          modelsReady: "已載入 {count} 個模型。選擇後可測試網搜。",
+          noModels: "沒有可列出的模型，可手動輸入模型 ID。",
+          testing: "正在測試模型是否能上網搜尋…",
+          testSucceeded: "網搜成功，耗時 {seconds} 秒，辨認結果為《{title}》。已勾選「啟用 AI 網搜」，按「儲存」後生效。",
+          saving: "儲存設定中…",
+          saved: "已儲存設定。"
+        },
+        "zh-Hans": {
+          title: "媒体线索",
+          description: "描述电影、剧集或歌曲，媒体线索会用 AI 识别，再从 Jellyfin 媒体库中查找匹配项目。",
+          stepConnect: "1. 连接 AI 服务",
+          apiKey: "AI API 密钥",
+          clearKey: "清除已保存的密钥",
+          availableModels: "可用模型",
+          loadFirst: "请先加载模型",
+          loadModels: "加载模型",
+          modelId: "模型 ID",
+          modelPlaceholder: "可手动输入模型 ID",
+          modelHelp: "填好网址和密钥后，会自动加载模型列表。",
+          stepSearch: "2. 搜索方式",
+          timeout: "搜索等待上限（秒，0 表示不限）",
+          timeoutHelp: "搜索界面最多等待 AI 多久。超过上限时界面先返回，搜索会在后台继续完成，再搜索一次同一线索就能看到结果。不限时的情况下，AI 服务 15 分钟都没有响应的搜索会被停止。",
+          autoDetect: "自动识别问句",
+          autoDetectHelp: "符合任一条件就会交给 AI：询问片头曲、片尾曲、主题曲或 OP、ED；或至少 8 个字，且以问号结尾，或包含“哪部”“有一部”“剧情是”等短语。想直接交给 AI，在开头输入 ? 或 AI 加空格即可。",
+          parallel: "知识判断与网页搜索同时开始",
+          parallelHelp: "模型不认识的作品会更快找到，但每个线索都会多用一次网页搜索，即使模型其实已经知道答案。",
+          reasoningEffort: "推理强度",
+          searchContextSize: "网页搜索内容量",
+          useDefault: "使用服务默认值",
+          tuningHelp: "数值越低通常越快。并非所有 AI 服务都支持这两个选项，搜索失败时请改回默认值。",
+          stepEnable: "3. 测试并启用",
+          test: "测试网页搜索",
+          enabled: "启用 AI 网页搜索",
+          enabledHelp: "测试成功会自动勾选，点击“保存”后生效。",
+          save: "保存",
+          recentTitle: "最近的 AI 线索",
+          recentHelp: "服务器启动后最近 50 个交给 AI 的线索：AI 识别成什么、依据的来源，以及媒体库是否命中。只保存在内存中。",
+          recentLoad: "刷新",
+          recentEmpty: "目前还没有 AI 线索。",
+          recentNone: "没有识别出结果",
+          recentTime: "时间",
+          recentClue: "线索",
+          recentRoute: "回答方式",
+          recentCandidates: "AI 识别",
+          recentMatches: "媒体库命中 · 耗时",
+          route_knowledge: "模型知识",
+          route_quick: "主题曲快速判断",
+          route_web: "网页搜索",
+          route_error: "失败",
+          requestFailed: "无法完成请求。请检查 Jellyfin 管理员权限和 AI API 设置。",
+          savedKey: "密钥已保存。留空以继续使用现有密钥。",
+          missingKey: "尚未保存密钥。",
+          loadingModels: "正在加载模型列表…",
+          chooseModel: "选择模型",
+          modelsReady: "已加载 {count} 个模型。选择后可测试网页搜索。",
+          noModels: "没有可列出的模型，可手动输入模型 ID。",
+          testing: "正在测试模型是否能搜索网页…",
+          testSucceeded: "网页搜索成功，耗时 {seconds} 秒，识别结果为《{title}》。已勾选“启用 AI 网页搜索”，点击“保存”后生效。",
+          saving: "正在保存设置…",
+          saved: "设置已保存。"
+        }
+      };
+      let language;
+      let hasKey = false;
+      function t(key) { return copy[language][key]; }
+      function localize() {
+        const culture = document.documentElement.lang || navigator.language || 'en';
+        language = /^zh-(Hans(?:-|$)|CN$|SG$)/i.test(culture) ? 'zh-Hans' : /^zh(?:-|$)/i.test(culture) ? 'zh-Hant' : 'en';
+        page.lang = language;
+        page.querySelectorAll('[data-i18n]').forEach(element => { element.textContent = t(element.dataset.i18n); });
+        fields.Model.placeholder = t('modelPlaceholder');
       }
-    };
-    let language;
-    function t(key) { return copy[language][key]; }
-    function localize() {
-      const culture = document.documentElement.lang || navigator.language || 'en';
-      language = /^zh-(Hans(?:-|$)|CN$|SG$)/i.test(culture) ? 'zh-Hans' : /^zh(?:-|$)/i.test(culture) ? 'zh-Hant' : 'en';
-      page.lang = language;
-      page.querySelectorAll('[data-i18n]').forEach(element => { element.textContent = t(element.dataset.i18n); });
-      fields.Model.placeholder = t('modelPlaceholder');
-    }
-    localize();
-    function settings() {
-      return { ApiUrl: fields.ApiUrl.value.trim(), ApiKey: fields.ApiKey.value, Model: fields.Model.value.trim(),
-        Enabled: fields.Enabled.checked, AutoDetect: fields.AutoDetect.checked,
-        TimeoutSeconds: Number(fields.TimeoutSeconds.value), ClearKey: fields.ClearKey.checked };
-    }
-    async function request(path, data, responseJson) {
-      const options = { url: ApiClient.getUrl('MediaClue/' + path), type: data ? 'POST' : 'GET' };
-      if (data) { options.data = JSON.stringify(data); options.contentType = 'application/json'; }
-      if (responseJson) options.dataType = 'json';
-      try { return await ApiClient.ajax(options); }
-      catch (error) {
-        let detail;
-        try {
-          detail = typeof error?.json === 'function' ? await error.json() : JSON.parse(error?.responseText || '{}');
-        } catch { /* Some services return a plain text or HTML error. */ }
-        const message = language === 'zh-Hant' ? detail?.error : language === 'zh-Hans' ? detail?.errorHans : detail?.errorEn;
-        throw new Error(message || t('requestFailed'));
-      }
-    }
-    async function load() {
-      const value = await request('Settings', null, true);
-      for (const key of ['ApiUrl', 'Model', 'TimeoutSeconds']) fields[key].value = value[key] ?? value[key[0].toLowerCase() + key.slice(1)];
-      for (const key of ['Enabled', 'AutoDetect']) fields[key].checked = value[key] ?? value[key[0].toLowerCase() + key.slice(1)];
-      fields.ApiKey.value = '';
-      fields.ClearKey.checked = false;
-      keyStatus.textContent = (value.HasKey ?? value.hasKey) ? t('savedKey') : t('missingKey');
-    }
-    async function run(button, busy, action) {
-      if (!form.reportValidity()) return;
-      button.disabled = true;
-      status.textContent = busy;
-      try { await action(); }
-      catch (error) { status.textContent = error.message; }
-      finally { button.disabled = false; }
-    }
-    page.addEventListener('pageshow', () => {
       localize();
-      load().catch(error => { status.textContent = error.message; });
-    });
-    fields.ModelSelect.addEventListener('change', () => { if (fields.ModelSelect.value) fields.Model.value = fields.ModelSelect.value; });
-    page.querySelector('#mcModels').addEventListener('click', event => run(event.currentTarget, t('loadingModels'), async () => {
-      const result = await request('Models', settings(), true);
-      const models = result.models ?? result.Models ?? [];
-      const placeholder = new Option(t('chooseModel'), '');
-      placeholder.dataset.i18n = 'chooseModel';
-      fields.ModelSelect.replaceChildren(placeholder, ...models.map(id => new Option(id, id)));
-      fields.ModelSelect.value = fields.Model.value;
-      status.textContent = models.length ? t('modelsReady').replace('{count}', String(models.length)) : t('noModels');
-    }));
-    page.querySelector('#mcTest').addEventListener('click', event => run(event.currentTarget, t('testing'), async () => {
-      const result = await request('Test', settings(), true);
-      status.textContent = t('testSucceeded').replace('{title}', () => result.title ?? result.Title);
-    }));
-    form.addEventListener('submit', event => {
-      event.preventDefault();
-      run(event.submitter ?? form.querySelector('[type=submit]'), t('saving'), async () => {
-        await request('Settings', settings(), false);
-        await load();
-        status.textContent = t('saved');
+      function read(value, key) { return value[key] ?? value[key[0].toLowerCase() + key.slice(1)]; }
+      function settings() {
+        return { ApiUrl: fields.ApiUrl.value.trim(), ApiKey: fields.ApiKey.value, Model: fields.Model.value.trim(),
+          Enabled: fields.Enabled.checked, AutoDetect: fields.AutoDetect.checked, ParallelWebSearch: fields.ParallelWebSearch.checked,
+          ReasoningEffort: fields.ReasoningEffort.value, SearchContextSize: fields.SearchContextSize.value,
+          TimeoutSeconds: Number(fields.TimeoutSeconds.value), ClearKey: fields.ClearKey.checked };
+      }
+      async function request(path, data, responseJson) {
+        const options = { url: ApiClient.getUrl('MediaClue/' + path), type: data ? 'POST' : 'GET' };
+        if (data) { options.data = JSON.stringify(data); options.contentType = 'application/json'; }
+        if (responseJson) options.dataType = 'json';
+        try { return await ApiClient.ajax(options); }
+        catch (error) {
+          let detail;
+          try {
+            detail = typeof error?.json === 'function' ? await error.json() : JSON.parse(error?.responseText || '{}');
+          } catch { /* Some services return a plain text or HTML error. */ }
+          const message = language === 'zh-Hant' ? detail?.error : language === 'zh-Hans' ? detail?.errorHans : detail?.errorEn;
+          throw new Error(message || t('requestFailed'));
+        }
+      }
+      async function load() {
+        const value = await request('Settings', null, true);
+        for (const key of ['ApiUrl', 'Model', 'TimeoutSeconds', 'ReasoningEffort', 'SearchContextSize']) fields[key].value = read(value, key) ?? '';
+        for (const key of ['Enabled', 'AutoDetect', 'ParallelWebSearch']) fields[key].checked = !!read(value, key);
+        fields.ApiKey.value = '';
+        fields.ClearKey.checked = false;
+        hasKey = !!read(value, 'HasKey');
+        keyStatus.textContent = hasKey ? t('savedKey') : t('missingKey');
+      }
+      async function run(button, busy, action) {
+        if (!form.reportValidity()) return;
+        button.disabled = true;
+        status.textContent = busy;
+        try { await action(); }
+        catch (error) { status.textContent = error.message; }
+        finally { button.disabled = false; }
+      }
+      async function loadModels() {
+        const result = await request('Models', settings(), true);
+        const models = result.models ?? result.Models ?? [];
+        const placeholder = new Option(t('chooseModel'), '');
+        placeholder.dataset.i18n = 'chooseModel';
+        fields.ModelSelect.replaceChildren(placeholder, ...models.map(id => new Option(id, id)));
+        fields.ModelSelect.value = fields.Model.value;
+        status.textContent = models.length ? t('modelsReady').replace('{count}', String(models.length)) : t('noModels');
+      }
+      // Load the model list as soon as the service details are complete, so the next step is choosing a model.
+      function loadModelsWhenReady() {
+        if (!fields.ApiUrl.value.trim() || !fields.ApiUrl.checkValidity() || (!fields.ApiKey.value && !hasKey)) return;
+        run(modelButton, t('loadingModels'), loadModels);
+      }
+      function cell(row, text) {
+        const item = row.insertCell();
+        item.textContent = text;
+        item.style.padding = '.3em .6em';
+        item.style.verticalAlign = 'top';
+        return item;
+      }
+      async function showRecent() {
+        const rows = await request('Recent', null, true);
+        if (!rows.length) { recent.textContent = t('recentEmpty'); return; }
+        const table = document.createElement('table');
+        table.style.borderCollapse = 'collapse';
+        const head = table.createTHead().insertRow();
+        for (const key of ['recentTime', 'recentClue', 'recentRoute', 'recentCandidates', 'recentMatches']) {
+          const label = document.createElement('th');
+          label.textContent = t(key);
+          label.style.textAlign = 'start';
+          label.style.padding = '.3em .6em';
+          head.append(label);
+        }
+        const body = table.createTBody();
+        for (const item of rows) {
+          const row = body.insertRow();
+          cell(row, new Date(read(item, 'Time')).toLocaleString());
+          cell(row, read(item, 'Clue'));
+          cell(row, t('route_' + read(item, 'Route')) || read(item, 'Route'));
+          const error = language === 'en' ? read(item, 'ErrorEn') : read(item, 'Error');
+          const found = cell(row, error || (read(item, 'Candidates') || []).join('\n') || t('recentNone'));
+          found.style.whiteSpace = 'pre-line';
+          for (const url of read(item, 'Sources') || []) {
+            if (!/^https?:\/\//i.test(url)) continue;
+            const link = document.createElement('a');
+            link.href = url;
+            link.textContent = url;
+            link.target = '_blank';
+            link.rel = 'noopener noreferrer';
+            link.style.display = 'block';
+            found.append(link);
+          }
+          cell(row, String(read(item, 'Matches')) + ' · ' + (read(item, 'Milliseconds') / 1000).toFixed(1) + ' s');
+        }
+        recent.replaceChildren(table);
+      }
+      function refreshRecent() { showRecent().catch(error => { recent.textContent = error.message; }); }
+      page.addEventListener('pageshow', () => {
+        localize();
+        load().catch(error => { status.textContent = error.message; });
+        refreshRecent();
       });
-    });
-  })();
-  </script>
-</div>
+      fields.ModelSelect.addEventListener('change', () => { if (fields.ModelSelect.value) fields.Model.value = fields.ModelSelect.value; });
+      fields.ApiUrl.addEventListener('change', loadModelsWhenReady);
+      fields.ApiKey.addEventListener('change', loadModelsWhenReady);
+      modelButton.addEventListener('click', event => run(event.currentTarget, t('loadingModels'), loadModels));
+      page.querySelector('#mcTest').addEventListener('click', event => run(event.currentTarget, t('testing'), async () => {
+        const started = Date.now();
+        const result = await request('Test', settings(), true);
+        fields.Enabled.checked = true;
+        status.textContent = t('testSucceeded').replace('{seconds}', ((Date.now() - started) / 1000).toFixed(1))
+          .replace('{title}', () => result.title ?? result.Title);
+      }));
+      page.querySelector('#mcRecentLoad').addEventListener('click', refreshRecent);
+      form.addEventListener('submit', event => {
+        event.preventDefault();
+        run(event.submitter ?? form.querySelector('[type=submit]'), t('saving'), async () => {
+          await request('Settings', settings(), false);
+          await load();
+          status.textContent = t('saved');
+        });
+      });
+    })();
+    </script>
+  </div>
 </body>
 </html>

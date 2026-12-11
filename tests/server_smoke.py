@@ -158,6 +158,7 @@ def main():
         headers = {'Authorization': AUTH['Authorization'] + ', Token="' + token + '"'}
         original = request('/MediaClue/Settings', headers=headers)
         assert field(original, 'Enabled') is False and field(original, 'TimeoutSeconds') == 0
+        assert field(original, 'ParallelWebSearch') is False and field(original, 'ReasoningEffort') == '' and field(original, 'SearchContextSize') == ''
         config = {'apiUrl': f'http://127.0.0.1:{fake.server_port}/v1', 'apiKey': MOCK_KEY, 'model': 'mock-web-model', 'enabled': True,
                   'autoDetect': True, 'timeoutSeconds': 8}
         request('/MediaClue/Settings', config, headers)
@@ -201,6 +202,10 @@ def main():
         recalled = request('/Items?' + urlencode({**base, 'searchTerm': RECALL_CLUE}), headers=headers)
         assert any(field(item, 'Id') == field(known, 'Id') for item in field(recalled, 'Items')), recalled
         assert RECALL_CLUE in FakeSearch.received_recalls and RECALL_CLUE not in FakeSearch.received_clues, 'A known title still used web search.'
+        calls = len(FakeSearch.received_clues) + len(FakeSearch.received_recalls)
+        prefixed = request('/Items?' + urlencode({**base, 'searchTerm': '?astronaut stranded on Mars growing potatoes'}), headers=headers)
+        assert any(field(item, 'Id') == field(known, 'Id') for item in field(prefixed, 'Items')), prefixed
+        assert len(FakeSearch.received_clues) + len(FakeSearch.received_recalls) == calls, 'A ? prefix did not reuse the same clue.'
         song_result = request('/Items?' + urlencode({**songs, 'searchTerm': SONG_CLUE}), headers=headers)
         assert {field(item, 'Id') for item in field(song_result, 'Items')} == {paths['/music/original.mp3']}, song_result
         again = request('/Items?' + urlencode({**songs, 'searchTerm': 'AI ' + SONG_CLUE + '?'}), headers=headers)
@@ -247,6 +252,12 @@ def main():
             result = request('/Items?' + urlencode({**base, 'searchTerm': 'AI ' + clue}), headers=headers)
             assert not field(result, 'Items'), result
             assert FakeSearch.received_clues.count(clue) == 1, FakeSearch.received_clues
+        recent = request('/MediaClue/Recent', headers=headers)
+        routes = {}
+        for row in reversed(recent):
+            routes[field(row, 'Clue')] = field(row, 'Route')
+        assert routes.get(RECALL_CLUE) == 'knowledge' and routes.get(QUICK_THEME_CLUE) == 'quick', routes
+        assert any(field(row, 'Route') == 'error' for row in recent), routes
         print('Verified the packaged plugin, native search results, and one upstream call per clue including failures.', flush=True)
         fake.shutdown()
 

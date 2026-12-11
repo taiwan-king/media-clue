@@ -2,6 +2,8 @@ using System.Text;
 using System.Text.Json;
 using MediaBrowser.Controller.Entities.Audio;
 using MediaClue;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging.Abstractions;
 
 static void Check(bool condition, string scenario)
 {
@@ -179,4 +181,119 @@ var quickOpenings = AiClient.ParseThemeRecall(quickThemes.RootElement, ThemeRole
 Check(quickOpenings.Length == 1 && quickOpenings[0].Title == "Lift Off" && quickOpenings[0].SeriesNames?.Single() == "Orbit Signal",
     "Accept quick theme answers without a source but keep only songs credited in the requested role.");
 Check(AiClient.ParseThemeRecall(quickThemes.RootElement, ThemeRoles.None).Length == 0, "Use the quick theme pass only for theme clues.");
+Check(SearchProvider.GetClue("?火星種馬鈴薯的電影", false) == "火星種馬鈴薯的電影" && SearchProvider.GetClue("？ 太空人種馬鈴薯", false) == "太空人種馬鈴薯",
+    "Start a search explicitly with a leading question mark.");
+var looseOpening = new Candidate("song", "刀劍神域 OP courage", [], null, "戸松遥", null, SeriesNames: ["刀劍神域"]);
+Check(SearchProvider.Matches(looseOpening, new Audio { Name = "刀劍神域 OP courage", Path = "/downloads/刀劍神域 OP courage.mp3" }),
+    "Match a loose recording named after the work.");
+Check(!SearchProvider.Matches(looseOpening with { SeriesNames = ["Orbit Signal"] }, new Audio { Name = "刀劍神域 OP courage", Path = "/downloads/刀劍神域 OP courage.mp3" }),
+    "Reject a loose recording named after a different work.");
+
+var storePath = Path.Combine(Path.GetTempPath(), "media-clue-" + Guid.NewGuid().ToString("N"), "ai-outcomes.json");
+var savedStore = new OutcomeStore(storePath);
+savedStore.Put("saved", [new Candidate("song", "Lift Off", ["01. Lift Off"], null, "Test singer", null, Role: "op",
+    SeriesNames: ["Orbit Signal"], SourceUrl: "https://example.org/opening", Credit: "OP")]);
+savedStore.Flush();
+var reloaded = new OutcomeStore(storePath).Get("saved");
+Check(reloaded is { Length: 1 } && reloaded[0].Names.Contains("01. Lift Off") && reloaded[0].SeriesNames?.Single() == "Orbit Signal" &&
+    reloaded[0].Credit == "OP", "Keep AI outcomes across restarts.");
+Check(new OutcomeStore(storePath).Get("missing") is null, "Report outcomes that were never saved as missing.");
+
+var tuning = new { model = "m", tools = new[] { new { type = "web_search" } } };
+var tuned = AiClient.Shape(new PluginConfiguration { ReasoningEffort = "low", SearchContextSize = "low" }, "responses", tuning).ToJsonString();
+Check(tuned.Contains("\"reasoning\":{\"effort\":\"low\"}") && tuned.Contains("\"search_context_size\":\"low\""), "Send optional provider tuning.");
+Check(AiClient.Shape(new PluginConfiguration(), "responses", tuning).ToJsonString() == "{\"model\":\"m\",\"tools\":[{\"type\":\"web_search\"}]}",
+    "Leave requests unchanged without tuning.");
+Check(AiClient.Shape(new PluginConfiguration { ReasoningEffort = "extreme" }, "responses", tuning).ToJsonString().Contains("reasoning") == false,
+    "Ignore unknown tuning values.");
+
+var shareConfig = new PluginConfiguration { ApiUrl = "https://example.org/v1", Model = "test-model" };
+using var shareLifetime = new TestLifetime();
+using var shared = new AiClient(shareLifetime, NullLogger<AiClient>.Instance);
+var sharedRuns = 0;
+async Task<Candidate[]> SharedRun(CancellationToken token)
+{
+    Interlocked.Increment(ref sharedRuns);
+    await Task.Delay(300, token);
+    return [new Candidate("movie", "Shared", [], 2015, null, null)];
+}
+var pair = await Task.WhenAll(shared.ShareAsync(shareConfig, "web", "shared clue", "first", null, CancellationToken.None, SharedRun),
+    shared.ShareAsync(shareConfig, "web", "Shared clue?", "second", null, CancellationToken.None, SharedRun));
+Check(sharedRuns == 1 && pair.All(found => found.Single().Title == "Shared"), "Share one AI search between identical clues.");
+Check(new PluginConfiguration { ApiUrl = "https://example.org/v1/", Model = "test-model", TimeoutSeconds = 30 } is var resaved &&
+    (await shared.ShareAsync(resaved, "web", "shared clue", "first", null, CancellationToken.None, SharedRun)).Single().Title == "Shared" && sharedRuns == 1,
+    "Keep cached outcomes when unrelated settings are saved.");
+
+var lateRuns = 0;
+async Task<Candidate[]> LateRun(CancellationToken token)
+{
+    Interlocked.Increment(ref lateRuns);
+    await Task.Delay(600, token);
+    return [new Candidate("movie", "Late", [], null, null, null)];
+}
+try
+{
+    _ = await shared.ShareAsync(shareConfig, "web", "late clue", "first", TimeSpan.FromMilliseconds(100), CancellationToken.None, LateRun);
+    throw new InvalidOperationException("A search past the wait limit was reported as finished.");
+}
+catch (MediaClueException) { }
+await Task.Delay(900);
+var late = await shared.ShareAsync(shareConfig, "web", "late clue", "first", TimeSpan.FromMilliseconds(100), CancellationToken.None, LateRun);
+Check(lateRuns == 1 && late.Single().Title == "Late", "Finish a search past the wait limit in the background and reuse its result.");
+
+var failedRuns = 0;
+Task<Candidate[]> FailedRun(CancellationToken token)
+{
+    Interlocked.Increment(ref failedRuns);
+    throw new MediaClueException("fixture");
+}
+for (var attempt = 0; attempt < 2; attempt++)
+{
+    try
+    {
+        _ = await shared.ShareAsync(shareConfig, "web", "failing clue", "first", null, CancellationToken.None, FailedRun);
+        throw new InvalidOperationException("A failed AI search was reported as finished.");
+    }
+    catch (MediaClueException) { }
+}
+Check(failedRuns == 1, "Reuse a recent failure instead of calling the AI service again.");
+
+var abandoned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+async Task<Candidate[]> AbandonedRun(CancellationToken token)
+{
+    using var registration = token.Register(() => abandoned.TrySetResult());
+    await Task.Delay(Timeout.Infinite, token);
+    return [];
+}
+shared.NoteSearch("typist", "partial clue");
+using (var typing = new CancellationTokenSource(100))
+{
+    try { _ = await shared.ShareAsync(shareConfig, "web", "partial clue", "typist", null, typing.Token, AbandonedRun); }
+    catch (OperationCanceledException) { }
+}
+Check(!abandoned.Task.IsCompleted, "Keep a search while its device still shows the clue.");
+shared.NoteSearch("typist", "partial clue completed");
+Check(await Task.WhenAny(abandoned.Task, Task.Delay(2000)) == abandoned.Task, "Stop a search nobody waits for once the device moves on.");
+
+var committed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+async Task<Candidate[]> CommittedRun(CancellationToken token)
+{
+    using var registration = token.Register(() => committed.TrySetResult());
+    await Task.Delay(1500, token);
+    return [];
+}
+shared.NoteSearch("viewer", "background clue");
+shared.StartShared(shareConfig, "web", "background clue", "viewer", CommittedRun);
+shared.NoteSearch("viewer", "next clue");
+Check(await Task.WhenAny(committed.Task, Task.Delay(500)) != committed.Task, "Keep a background search that was started on purpose.");
 Console.WriteLine("Media Clue smoke checks passed.");
+
+sealed class TestLifetime : IHostApplicationLifetime, IDisposable
+{
+    private readonly CancellationTokenSource _stopping = new();
+    public CancellationToken ApplicationStarted => CancellationToken.None;
+    public CancellationToken ApplicationStopping => _stopping.Token;
+    public CancellationToken ApplicationStopped => CancellationToken.None;
+    public void StopApplication() => _stopping.Cancel();
+    public void Dispose() => _stopping.Dispose();
+}
