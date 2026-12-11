@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
@@ -78,38 +79,53 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
         only the requested fields after confirming the list against the role-specific credits and track counts.
         """;
     private sealed record SearchOutcome(Candidate[]? Candidates, MediaClueException? Error);
+    private static readonly byte[] SearchLogKey = RandomNumberGenerator.GetBytes(32);
     private readonly MemoryCache _cache = new(new MemoryCacheOptions { SizeLimit = 512 });
     private readonly ConcurrentDictionary<(PluginConfiguration Config, Guid UserId, string Key), Lazy<Task<SearchOutcome>>> _pending = new();
 
     internal static string SearchKey(string clue) => string.Join(' ', clue.Normalize(NormalizationForm.FormKC).Trim()
         .TrimEnd('?').Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).ToUpperInvariant();
 
+    internal static string LogReference(Guid userId, string clue) =>
+        Convert.ToHexString(HMACSHA256.HashData(SearchLogKey, Encoding.UTF8.GetBytes($"{userId:N}:{SearchKey(clue)}")).AsSpan(0, 8));
+
     internal async Task<Candidate[]> ResolveAsync(PluginConfiguration config, Guid userId, string clue, CancellationToken ct,
-        Func<CancellationToken, Task<LibraryTrackHint[]>>? findHints = null)
+        string reference, string request, Func<CancellationToken, Task<LibraryTrackHint[]>>? findHints = null)
     {
         var key = (config, userId, SearchKey(clue));
         if (!_cache.TryGetValue<SearchOutcome>(key, out var outcome) || outcome is null)
         {
-            var pending = _pending.GetOrAdd(key, requested => new Lazy<Task<SearchOutcome>>(() => RunOnceAsync(requested, clue, findHints)));
+            var proposed = new Lazy<Task<SearchOutcome>>(() => RunOnceAsync(key, clue, reference, request, findHints));
+            var pending = _pending.GetOrAdd(key, proposed);
+            if (!ReferenceEquals(pending, proposed))
+                logger.LogInformation("Media Clue {Search} request {Request}: joined an existing AI web search.", reference, request);
             outcome = await pending.Value.WaitAsync(ct);
+        }
+        else
+        {
+            logger.LogInformation("Media Clue {Search} request {Request}: used cached AI outcome.", reference, request);
         }
         if (outcome.Error is { } error) throw error;
         return outcome.Candidates ?? [];
     }
 
     private async Task<SearchOutcome> RunOnceAsync((PluginConfiguration Config, Guid UserId, string Key) key, string clue,
-        Func<CancellationToken, Task<LibraryTrackHint[]>>? findHints)
+        string reference, string request, Func<CancellationToken, Task<LibraryTrackHint[]>>? findHints)
     {
         try
         {
             // Another request can finish and populate the cache between this caller's lookup and GetOrAdd.
-            if (_cache.TryGetValue<SearchOutcome>(key, out var cached) && cached is not null) return cached;
+            if (_cache.TryGetValue<SearchOutcome>(key, out var cached) && cached is not null)
+            {
+                logger.LogInformation("Media Clue {Search} request {Request}: used cached AI outcome.", reference, request);
+                return cached;
+            }
             SearchOutcome outcome;
             try
             {
                 var stopping = hostLifetime.ApplicationStopping;
                 var hints = findHints is null ? null : await findHints(stopping);
-                outcome = new SearchOutcome(await SearchAsync(key.Config, clue, stopping, hints), null);
+                outcome = new SearchOutcome(await SearchAsync(key.Config, clue, stopping, hints, reference, request), null);
             }
             catch (MediaClueException ex) { outcome = new SearchOutcome(null, ex); }
             // Jellyfin can reopen saved search URLs without user input. Retain both outcomes and failures.
@@ -130,7 +146,7 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
     }
 
     internal async Task<Candidate[]> SearchAsync(PluginConfiguration config, string clue, CancellationToken ct,
-        LibraryTrackHint[]? libraryHints = null)
+        LibraryTrackHint[]? libraryHints = null, string reference = "settings-test", string request = "-")
     {
         var scope = SearchProvider.GetThemeRoles(clue);
         var roleInstruction = scope switch
@@ -145,6 +161,8 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
         double? firstSearch = null;
         double? lastSearch = null;
         double? firstText = null;
+        int? reportedCandidates = null;
+        int? acceptedCandidates = null;
         double Elapsed() => Stopwatch.GetElapsedTime(started).TotalMilliseconds;
         void Observe(string stage)
         {
@@ -155,9 +173,11 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
                 if (stage == "response.web_search_call.completed") lastSearch = Elapsed();
             }
         }
+        logger.LogInformation("Media Clue {Search} request {Request}: starting AI web search ({Scope}) with {LibraryHints} library track hints.",
+            reference, request, scope, libraryHints?.Length ?? 0);
         try
         {
-            return await SendAsync(config, "responses", new
+            var candidates = await SendAsync(config, "responses", new
             {
                 model = config.Model,
                 input = libraryHints is { Length: > 0 }
@@ -172,28 +192,38 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
             }, (content, token) =>
             {
                 headers = Elapsed();
-                return ReadSearchAsync(content, token, scope, Observe);
+                return ReadSearchAsync(content, token, scope, Observe, count => reportedCandidates = count);
             }, true, ct);
+            acceptedCandidates = candidates.Length;
+            return candidates;
+        }
+        catch (MediaClueException ex)
+        {
+            logger.LogWarning("Media Clue {Search} request {Request}: AI web search failed. {Reason}", reference, request, ex.EnglishMessage);
+            throw;
         }
         finally
         {
-            logger.LogInformation("Media Clue web search ({Scope}) finished after {Milliseconds:F0} ms. Headers {Headers:F0} ms, first search event {FirstSearch:F0} ms, last search completion {LastSearch:F0} ms, first text {FirstText:F0} ms.",
-                scope, Elapsed(), headers, firstSearch, lastSearch, firstText);
+            logger.LogInformation("Media Clue {Search} request {Request}: AI web search ({Scope}) {Outcome} after {Milliseconds:F0} ms. Reported {ReportedCandidates} AI candidates, accepted {AcceptedCandidates}. Headers {Headers:F0} ms, first search event {FirstSearch:F0} ms, last search completion {LastSearch:F0} ms, first text {FirstText:F0} ms.",
+                reference, request, scope, acceptedCandidates.HasValue ? "completed" : "ended without a result", Elapsed(),
+                reportedCandidates, acceptedCandidates, headers, firstSearch, lastSearch, firstText);
         }
     }
 
-    private static async Task<Candidate[]> ReadSearchAsync(HttpContent content, CancellationToken ct, ThemeRoles scope, Action<string> observe)
+    private static async Task<Candidate[]> ReadSearchAsync(HttpContent content, CancellationToken ct, ThemeRoles scope,
+        Action<string> observe, Action<int> reportCandidates)
     {
         if (string.Equals(content.Headers.ContentType?.MediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase))
         {
             await using var stream = await content.ReadAsStreamAsync(ct);
-            return await ParseEventStreamAsync(stream, ct, scope, observe);
+            return await ParseEventStreamAsync(stream, ct, scope, observe, reportCandidates);
         }
         using var json = await ReadJsonAsync(content, ct);
-        return ParseResponse(json.RootElement, scope: scope);
+        return ParseResponse(json.RootElement, scope: scope, reportCandidates: reportCandidates);
     }
 
-    internal static async Task<Candidate[]> ParseEventStreamAsync(Stream stream, CancellationToken ct, ThemeRoles scope = ThemeRoles.None, Action<string>? observe = null)
+    internal static async Task<Candidate[]> ParseEventStreamAsync(Stream stream, CancellationToken ct, ThemeRoles scope = ThemeRoles.None,
+        Action<string>? observe = null, Action<int>? reportCandidates = null)
     {
         using var reader = new StreamReader(stream, Encoding.UTF8, true, 4096, leaveOpen: true);
         var data = new StringBuilder();
@@ -232,7 +262,7 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
                         completedMessages.Add(item.Clone());
                     break;
                 case "response.completed" when tick.TryGetProperty("response", out var response):
-                    return ParseResponse(response, completedSearch, completedMessages, scope);
+                    return ParseResponse(response, completedSearch, completedMessages, scope, reportCandidates);
                 case "response.failed":
                 case "response.incomplete":
                 case "error":
@@ -245,7 +275,8 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
     private static bool IsCompletedSearch(JsonElement item) =>
         StringValue(item, "type") == "web_search_call" && StringValue(item, "status") == "completed";
 
-    internal static Candidate[] ParseResponse(JsonElement root, bool completedSearch = false, IReadOnlyList<JsonElement>? completedMessages = null, ThemeRoles scope = ThemeRoles.None)
+    internal static Candidate[] ParseResponse(JsonElement root, bool completedSearch = false, IReadOnlyList<JsonElement>? completedMessages = null,
+        ThemeRoles scope = ThemeRoles.None, Action<int>? reportCandidates = null)
     {
         var output = root.ValueKind == JsonValueKind.Object && root.TryGetProperty("output", out var items) && items.ValueKind == JsonValueKind.Array
             ? items.EnumerateArray().ToArray() : [];
@@ -260,6 +291,7 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
                 englishMessage: "The model completed a web search but did not return a readable list.",
                 simplifiedMessage: "模型已完成网页搜索，但未返回可读取的曲目列表。");
         var candidates = answer.RootElement.GetProperty("candidates");
+        reportCandidates?.Invoke(candidates.GetArrayLength());
         var valid = candidates.EnumerateArray().Where(item => item.ValueKind == JsonValueKind.Object).Select(ReadCandidate)
             .Where(candidate => candidate.Kind is "movie" or "series" or "song" && !string.IsNullOrWhiteSpace(candidate.Title) &&
                 candidate.Title.Length <= 200 && (candidate.Kind != "song" || candidate.PerformerNames.Any()));
