@@ -154,4 +154,19 @@ foreach (var fixture in new[] { Events(candidateMessage, finish), Events(complet
         catch (MediaClueException) { }
     }
 }
+using var recall = JsonDocument.Parse(JsonSerializer.Serialize(new
+{
+    output = new object[]
+    {
+        new { type = "reasoning" },
+        new { type = "message", content = new[] { new { type = "output_text", text = """{"candidates":[{"kind":"movie","title":"The Martian","year":2015},{"kind":"song","title":"No performer"}]}""" } } }
+    }
+}));
+var recalled = AiClient.ParseRecall(recall.RootElement);
+Check(recalled.Length == 1 && recalled[0].Year == 2015, "Read knowledge candidates without a web search and drop unusable rows.");
+Check(AiClient.ParseRecall(noTool.RootElement).Length == 0, "Treat an empty knowledge answer as no candidates.");
+using var prose = Response("completed", "I am not sure which film this is.");
+Check(AiClient.ParseRecall(prose.RootElement).Length == 0, "Ignore a knowledge answer without JSON.");
+Check(AiClient.WaitLimit(new PluginConfiguration()) is null &&
+    AiClient.WaitLimit(new PluginConfiguration { TimeoutSeconds = 8 }) == TimeSpan.FromSeconds(8), "Wait without a limit unless the administrator sets one.");
 Console.WriteLine("Media Clue smoke checks passed.");
