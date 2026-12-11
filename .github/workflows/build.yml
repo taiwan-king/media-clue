@@ -45,6 +45,7 @@ jobs:
           with zipfile.ZipFile(file, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
               archive.write('bin/Release/net10.0/MediaClue.dll', 'MediaClue.dll')
               archive.write('dist/thumb.png', 'thumb.png')
+              archive.write('LICENSE', 'LICENSE')
           manifest = [{'guid': 'f5d0e88c-167d-4ce5-bbc9-d37be3ad22af', 'name': 'Media Clue',
               'description': '自然語句網搜辨認電影、影集和歌曲，並核對 Jellyfin 館藏。',
               'overview': '媒體線索 · AI 網搜與館藏搜尋', 'owner': os.environ['GITHUB_REPOSITORY_OWNER'],
@@ -56,7 +57,7 @@ jobs:
           Path('dist/manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + chr(10), encoding='utf-8')
           Path('dist/version.txt').write_text(version + chr(10), encoding='utf-8')
           with zipfile.ZipFile(file) as archive:
-              assert set(archive.namelist()) == {'MediaClue.dll', 'thumb.png'}
+              assert set(archive.namelist()) == {'MediaClue.dll', 'thumb.png', 'LICENSE'}
               assert archive.testzip() is None
           print(f'Prepared {file.name} and manifest.json')
           PY
@@ -70,7 +71,6 @@ jobs:
           touch "$testdir/library/Media Clue Orbit Fixture (2015)/Media Clue Orbit Fixture (2015).disc"
           printf '%s' '<movie><title>Media Clue Orbit Fixture</title><year>2015</year></movie>' > "$testdir/library/Media Clue Orbit Fixture (2015)/movie.nfo"
           unzip -q "dist/MediaClue_$version.zip" -d "$plugin_dir"
-          abi=$(python3 -c 'import json; print(json.load(open("dist/manifest.json"))[0]["versions"][0]["targetAbi"])')
           python3 - <<'PY'
           import json, os
           from pathlib import Path
@@ -81,7 +81,7 @@ jobs:
           Path(os.environ['plugin_dir'], 'meta.json').write_text(json.dumps(meta), encoding='utf-8')
           PY
           trap 'docker logs media-clue-ci 2>&1 | tail -80 || true; docker stop media-clue-ci >/dev/null 2>&1 || true' EXIT
-          docker run --detach --rm --name media-clue-ci --network host -v "$testdir/config:/config" -v "$testdir/library:/media:ro" "jellyfin/jellyfin:${abi%.0}"
+          docker run --detach --rm --name media-clue-ci --network host -v "$testdir/config:/config" -v "$testdir/library:/media:ro" "jellyfin/jellyfin:12.4.20261026-211555"
           python3 tests/server_smoke.py
       - uses: actions/upload-artifact@v7
         with:
