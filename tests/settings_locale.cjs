@@ -22,7 +22,8 @@ async function verifyLocale(locale, expected) {
     reportValidity: () => true
   };
   const nodes = { form, '#mcStatus': status, '#mcKeyStatus': {}, '#mcModels': modelButton, '#mcTest': testButton,
-    '#mcRecent': {}, '#mcRecentLoad': { addEventListener() {} } };
+    '#mcRecent': {}, '#mcRecentLoad': { addEventListener() {} },
+    '#mcClearCache': { addEventListener() {} }, '#mcRecentStatus': {} };
   const page = { querySelector: key => nodes[key], querySelectorAll: () => labels, addEventListener() {} };
   const context = {
     document: { documentElement: { lang: locale }, getElementById: () => page },
