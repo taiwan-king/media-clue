@@ -58,23 +58,38 @@ public sealed class PopupPreferences(IDisplayPreferencesManager manager, ILogger
 {
     private const string Client = "MediaClue";
     private const string Key = "showSearchPopups";
+    private readonly Dictionary<Guid, bool> _accounts = new();
+    private readonly object _gate = new();
 
     internal bool IsEnabled(Guid userId)
     {
-        try
+        lock (_gate)
         {
-            var values = manager.ListCustomItemDisplayPreferences(userId, Plugin.PluginId, Client);
-            return values.TryGetValue(Key, out var value) && value == "true";
-        }
-        catch (Exception ex)
-        {
-            logger.LogDebug("Unable to read Media Clue popup preference ({Type}).", ex.GetType().Name);
-            return false;
+            if (_accounts.TryGetValue(userId, out var enabled)) return enabled;
+            try
+            {
+                var values = manager.ListCustomItemDisplayPreferences(userId, Plugin.PluginId, Client);
+                enabled = values.TryGetValue(Key, out var value) && value == "true";
+                _accounts[userId] = enabled;
+                return enabled;
+            }
+            catch (Exception ex)
+            {
+                logger.LogDebug("Unable to read Media Clue popup preference ({Type}).", ex.GetType().Name);
+                return false;
+            }
         }
     }
 
-    internal void SetEnabled(Guid userId, bool enabled) => manager.SetCustomItemDisplayPreferences(
-        userId, Plugin.PluginId, Client, enabled ? new Dictionary<string, string?> { [Key] = "true" } : new());
+    internal void SetEnabled(Guid userId, bool enabled)
+    {
+        lock (_gate)
+        {
+            manager.SetCustomItemDisplayPreferences(userId, Plugin.PluginId, Client,
+                enabled ? new Dictionary<string, string?> { [Key] = "true" } : new());
+            _accounts[userId] = enabled;
+        }
+    }
 }
 
 public sealed record SettingsRequest(string? ApiUrl, string? ApiKey, string? Model, bool Enabled,
