@@ -147,7 +147,7 @@ def verify_popup_preferences(admin_headers):
         assert notice is not None, 'The authenticated viewer did not receive a settings control.'
         text = field(notice, 'Text') or ''
         assert 'Popups are ' + expected in text, text
-        code = re.search(r'Media Clue popup (d{6})', text)
+        code = re.search(r'Media Clue popup ([0-9]{6})', text)
         assert code is not None, text
         return 'Media Clue popup ' + code.group(1)
 
