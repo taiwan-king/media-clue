@@ -80,7 +80,7 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
         .TrimEnd('?').Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).ToUpperInvariant();
 
     internal async Task<Candidate[]> ResolveAsync(PluginConfiguration config, Guid userId, string clue, CancellationToken ct,
-        Func<CancellationToken, LibraryTrackHint[]>? findHints = null)
+        Func<CancellationToken, Task<LibraryTrackHint[]>>? findHints = null)
     {
         var key = (config, userId, SearchKey(clue));
         if (!_cache.TryGetValue<SearchOutcome>(key, out var outcome) || outcome is null)
@@ -93,7 +93,7 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
     }
 
     private async Task<SearchOutcome> RunOnceAsync((PluginConfiguration Config, Guid UserId, string Key) key, string clue,
-        Func<CancellationToken, LibraryTrackHint[]>? findHints)
+        Func<CancellationToken, Task<LibraryTrackHint[]>>? findHints)
     {
         try
         {
@@ -103,7 +103,7 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
             try
             {
                 var stopping = hostLifetime.ApplicationStopping;
-                var hints = findHints?.Invoke(stopping);
+                var hints = findHints is null ? null : await findHints(stopping);
                 outcome = new SearchOutcome(await SearchAsync(key.Config, clue, stopping, hints), null);
             }
             catch (MediaClueException ex) { outcome = new SearchOutcome(null, ex); }
