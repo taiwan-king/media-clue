@@ -63,7 +63,7 @@ internal sealed class OutcomeStore(string path, ILogger? logger = null)
     private Dictionary<string, StoredOutcome>? _entries;
     private int _saving;
 
-    internal sealed record StoredOutcome(DateTimeOffset Saved, Candidate[] Candidates);
+    internal sealed record StoredOutcome(DateTimeOffset Saved, Candidate[] Candidates, string? Clue = null);
 
     internal Candidate[]? Get(string key)
     {
@@ -77,18 +77,23 @@ internal sealed class OutcomeStore(string path, ILogger? logger = null)
         }
     }
 
-    internal void Put(string key, Candidate[] candidates)
+    internal void Put(string key, Candidate[] candidates, string? clue = null)
     {
         lock (_gate)
         {
             var entries = Load();
-            entries[key] = new StoredOutcome(DateTimeOffset.UtcNow, candidates);
+            entries[key] = new StoredOutcome(DateTimeOffset.UtcNow, candidates, clue);
             string[] stale = entries.Count > Capacity
                 ? entries.OrderBy(entry => entry.Value.Saved).Take(entries.Count - Capacity).Select(entry => entry.Key).ToArray()
                 : [];
             foreach (var old in stale) entries.Remove(old);
         }
-        // Write shortly after a burst of results instead of once per result.
+        ScheduleSave();
+    }
+
+    // Write shortly after a burst of changes instead of once per change.
+    private void ScheduleSave()
+    {
         if (Interlocked.Exchange(ref _saving, 1) == 0)
             _ = Task.Run(async () =>
         {
@@ -96,6 +101,26 @@ internal sealed class OutcomeStore(string path, ILogger? logger = null)
             Interlocked.Exchange(ref _saving, 0);
             Flush();
         });
+    }
+
+    internal int RemoveClue(string clue)
+    {
+        int removed;
+        lock (_gate)
+        {
+            var entries = Load();
+            var keys = entries.Where(entry => entry.Value.Clue == clue).Select(entry => entry.Key).ToArray();
+            foreach (var key in keys) entries.Remove(key);
+            removed = keys.Length;
+        }
+        if (removed > 0) ScheduleSave();
+        return removed;
+    }
+
+    internal void Clear()
+    {
+        lock (_gate) Load().Clear();
+        ScheduleSave();
     }
 
     internal void Flush()
@@ -237,6 +262,7 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
     private readonly Dictionary<string, string> _latest = new(StringComparer.Ordinal);
     private readonly LinkedList<ClueRecord> _recent = new();
     private OutcomeStore? _store;
+    private readonly HashSet<SearchSlot> _slots = new();
 
     internal static string SearchKey(string clue) => string.Join(' ', clue.Normalize(NormalizationForm.FormKC).Trim()
         .TrimEnd('?').Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).ToUpperInvariant();
@@ -336,11 +362,48 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
         if (slot.Mode != "theme-recall" && Store?.Get(StoreKey(slot)) is { } saved)
         {
             outcome = new SearchOutcome(saved, null);
-            _cache.Set(slot, outcome, new MemoryCacheEntryOptions { Size = 1 });
+            Remember(slot, outcome, new MemoryCacheEntryOptions { Size = 1 });
             return true;
         }
         outcome = null;
         return false;
+    }
+
+    private void Remember(SearchSlot slot, SearchOutcome outcome, MemoryCacheEntryOptions options)
+    {
+        _cache.Set(slot, outcome, options);
+        lock (_gate)
+        {
+            if (_slots.Count >= 4096) _slots.RemoveWhere(known => !_cache.TryGetValue(known, out _));
+            _slots.Add(slot);
+        }
+    }
+
+    // Saved outcomes keep a hash of the clue so one clue can be cleared without storing its text.
+    private static string ClueHash(string key) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)));
+
+    // Lets an administrator discard a wrong answer. The next search for the clue asks AI again.
+    internal int Forget(string clue)
+    {
+        var key = SearchKey(clue);
+        SearchSlot[] slots;
+        lock (_gate)
+        {
+            slots = _slots.Where(known => known.Key == key).ToArray();
+            foreach (var slot in slots) _slots.Remove(slot);
+        }
+        foreach (var slot in slots) _cache.Remove(slot);
+        var removed = Math.Max(slots.Length, Store?.RemoveClue(ClueHash(key)) ?? 0);
+        logger.LogInformation("Media Clue cleared {Count} cached AI outcomes for one clue.", removed);
+        return removed;
+    }
+
+    internal void ForgetAll()
+    {
+        lock (_gate) _slots.Clear();
+        _cache.Compact(1.0);
+        Store?.Clear();
+        logger.LogInformation("Media Clue cleared all cached AI outcomes.");
     }
 
     // Hooks for checking the shared-search rules without an AI service.
@@ -487,8 +550,8 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
             // temporary provider problem does not last until the server restarts.
             var options = new MemoryCacheEntryOptions { Size = 1 };
             if (outcome.Error is not null) options.AbsoluteExpirationRelativeToNow = FailureLifetime;
-            _cache.Set(slot, outcome, options);
-            if (outcome.Error is null && slot.Mode != "theme-recall") Store?.Put(StoreKey(slot), outcome.Candidates ?? []);
+            Remember(slot, outcome, options);
+            if (outcome.Error is null && slot.Mode != "theme-recall") Store?.Put(StoreKey(slot), outcome.Candidates ?? [], ClueHash(slot.Key));
             return outcome;
         }
         catch (OperationCanceledException) when (entry.Cancel.IsCancellationRequested && !hostLifetime.ApplicationStopping.IsCancellationRequested)
