@@ -101,7 +101,7 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
                 ai.Prefetch(config, id, clue, owner, reference, request, null);
                 // An explicit request asks for a verified answer. Once the background web search has one, it replaces
                 // the knowledge answer, so a clue that starts with AI or ? is not stuck on the model's memory.
-                var verified = explicitSearch && ai.HasOutcome(config, id, clue, null);
+                var verified = explicitSearch && ai.HasVerifiedOutcome(config, id, clue);
                 var seasonRequest = themes ? ReadSeasonRequest(clue) : default;
                 if (!themes && !verified)
                 {
