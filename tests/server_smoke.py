@@ -1,11 +1,14 @@
 import json
 import os
+import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
+
+from websocket import WebSocketTimeoutException, create_connection
 
 
 SERVER = os.environ.get('MEDIA_CLUE_TEST_SERVER', 'http://127.0.0.1:8096')
@@ -100,6 +103,79 @@ def wait_for_server():
     raise RuntimeError('Disposable Jellyfin server never became available.')
 
 
+def receive_popup(socket, timeout):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        socket.settimeout(max(0.05, deadline - time.monotonic()))
+        try:
+            frame = socket.recv()
+        except WebSocketTimeoutException:
+            return None
+        if not frame:
+            return None
+        event = json.loads(frame)
+        data = field(event, 'Data') or {}
+        if field(event, 'MessageType') == 'GeneralCommand' and field(data, 'Name') == 'DisplayMessage':
+            return field(data, 'Arguments') or {}
+    return None
+
+
+def verify_popup_preferences(admin_headers):
+    password = 'Viewer-fixture-used-only-in-CI!'
+    request('/Users/New', {'Name': 'SmokeViewer', 'Password': password}, admin_headers)
+    device_id = 'media-clue-viewer'
+    viewer_auth = {'Authorization': AUTH['Authorization'].replace('media-clue-ci', device_id)}
+    auth = request('/Users/AuthenticateByName', {'Username': 'SmokeViewer', 'Pw': password}, viewer_auth)
+    viewer = field(auth, 'User')
+    assert field(field(viewer, 'Policy'), 'IsAdministrator') is False
+    uid, token = field(viewer, 'Id'), field(auth, 'AccessToken')
+    viewer_headers = {'Authorization': viewer_auth['Authorization'] + ', Token="' + token + '"'}
+    request('/Sessions/Capabilities/Full', {'supportedCommands': ['DisplayMessage'], 'supportsMediaControl': True}, viewer_headers)
+    address = SERVER.replace('http', 'ws', 1) + '/socket?' + urlencode({'api_key': token, 'deviceId': device_id})
+    socket = create_connection(address, timeout=5, suppress_origin=True)
+
+    def search(term):
+        return request('/Items?' + urlencode({'userId': uid, 'searchTerm': term, 'includeItemTypes': 'Audio', 'recursive': 'true', 'limit': 10}), headers=viewer_headers)
+
+    def preference(headers):
+        saved = request('/DisplayPreferences/f5d0e88c-167d-4ce5-bbc9-d37be3ad22af?client=MediaClue', headers=headers)
+        return (field(saved, 'CustomPrefs') or {}).get('showSearchPopups') == 'true'
+
+    def settings_code(expected):
+        search('Media Clue settings')
+        notice = receive_popup(socket, 3)
+        assert notice is not None, 'The authenticated viewer did not receive a settings control.'
+        text = field(notice, 'Text') or ''
+        assert 'Popups are ' + expected in text, text
+        code = re.search(r'Media Clue popup (d{6})', text)
+        assert code is not None, text
+        return 'Media Clue popup ' + code.group(1)
+
+    try:
+        assert not preference(viewer_headers)
+        songs = search(SONG_CLUE)
+        assert field(songs, 'Items'), 'Default-off viewers still receive matching library songs.'
+        assert receive_popup(socket, 0.5) is None, 'Default-off viewers received a result popup.'
+        calls = len(FakeSearch.received_clues)
+        opt_in = settings_code('off')
+        search(opt_in)
+        assert preference(viewer_headers) and not preference(admin_headers)
+        assert receive_popup(socket, 3) is not None, 'The explicit settings change did not confirm.'
+        search(SONG_CLUE)
+        popup = receive_popup(socket, 3)
+        assert popup is not None and SONG_TITLE in (field(popup, 'Text') or '')
+        opt_out = settings_code('on')
+        search(opt_out)
+        assert not preference(viewer_headers)
+        assert receive_popup(socket, 3) is not None
+        search(opt_in)
+        assert not preference(viewer_headers), 'Replaying an old code re-enabled popups.'
+        assert receive_popup(socket, 0.5) is None
+        assert len(FakeSearch.received_clues) == calls, 'Popup settings or reread sent a fresh AI request.'
+    finally:
+        socket.close()
+
+
 def main():
     with ThreadingHTTPServer(('127.0.0.1', 0), FakeSearch) as fake:
         threading.Thread(target=fake.serve_forever, daemon=True).start()
@@ -161,6 +237,10 @@ def main():
         for phrase in ['AI simulate unavailable AI', 'AI Simulate unavailable AI?']:
             request('/Items?' + urlencode({**base, 'searchTerm': phrase}), headers=headers)
         assert FakeSearch.received_clues.count('simulate unavailable AI') == 1 and 'Simulate unavailable AI?' not in FakeSearch.received_clues
+        config['showDeviceMessages'] = True
+        request('/MediaClue/Settings', config, headers)
+        verify_popup_preferences(headers)
+        print('Verified default-off popups, per-account opt-in, and replay protection through native search.', flush=True)
         print('Verified the packaged plugin, native search results, and one upstream call per clue including failures.', flush=True)
         fake.shutdown()
 
