@@ -258,6 +258,18 @@ def main():
             routes[field(row, 'Clue')] = field(row, 'Route')
         assert routes.get(RECALL_CLUE) == 'knowledge' and routes.get(QUICK_THEME_CLUE) == 'quick', routes
         assert any(field(row, 'Route') == 'error' for row in recent), routes
+        recalls_before = sum(1 for raw in FakeSearch.received_recalls if RECALL_CLUE in raw)
+        forgotten = request('/MediaClue/Forget', {'Clue': RECALL_CLUE}, headers=headers)
+        assert field(forgotten, 'removed') >= 1, forgotten
+        asked_again = request('/Items?' + urlencode({**base, 'searchTerm': RECALL_CLUE}), headers=headers)
+        assert any(field(item, 'Id') == field(known, 'Id') for item in field(asked_again, 'Items')), asked_again
+        assert sum(1 for raw in FakeSearch.received_recalls if RECALL_CLUE in raw) == recalls_before + 1, 'A cleared clue did not ask AI again.'
+        request('/MediaClue/ClearCache', {}, headers=headers)
+        try:
+            request('/MediaClue/Forget', {'Clue': ' '}, headers=headers)
+            raise AssertionError('An empty clue was accepted.')
+        except RuntimeError as error:
+            assert 'HTTP 400' in str(error), error
         print('Verified the packaged plugin, native search results, and one upstream call per clue including failures.', flush=True)
         fake.shutdown()
 

@@ -55,6 +55,8 @@ public sealed record SettingsRequest(string? ApiUrl, string? ApiKey, string? Mod
     bool AutoDetect, int TimeoutSeconds, bool ClearKey = false, bool ParallelWebSearch = false, string? ReasoningEffort = null,
         string? SearchContextSize = null);
 
+public sealed record ForgetRequest(string? Clue);
+
 [ApiController]
 [Route("MediaClue")]
 [Authorize(Policy = Policies.RequiresElevation)]
@@ -114,6 +116,24 @@ public sealed class SettingsController(AiClient web) : ControllerBase
     // The last clues sent to AI, newest first, for troubleshooting from the settings page.
     [HttpGet("Recent")]
     public IActionResult Recent() => Ok(web.RecentClues());
+
+    // Discards the saved AI answer for one clue, so the next search asks AI again.
+    [HttpPost("Forget")]
+    public IActionResult Forget(ForgetRequest request)
+    {
+        if (string.IsNullOrWhiteSpace(request.Clue))
+        {
+            return BadRequest(new { error = "請指定要清除的線索。", errorEn = "Specify the clue to clear.", errorHans = "请指定要清除的线索。" });
+        }
+        return Ok(new { removed = web.Forget(request.Clue) });
+    }
+
+    [HttpPost("ClearCache")]
+    public IActionResult ClearCache()
+    {
+        web.ForgetAll();
+        return NoContent();
+    }
 
     private BadRequestObjectResult Failed(MediaClueException ex) =>
         BadRequest(new { error = ex.Message, errorEn = ex.EnglishMessage, errorHans = ex.SimplifiedMessage });

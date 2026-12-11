@@ -70,6 +70,8 @@
     <h2 data-i18n="recentTitle">Recent AI clues</h2>
     <p class="fieldDescription" data-i18n="recentHelp"></p>
     <button id="mcRecentLoad" type="button" is="emby-button" class="raised emby-button" data-i18n="recentLoad">Refresh</button>
+    <button id="mcClearCache" type="button" is="emby-button" class="raised emby-button" data-i18n="clearCache">Clear all AI results</button>
+    <p id="mcRecentStatus" role="status" aria-live="polite"></p>
     <div id="mcRecent" style="overflow-x:auto;margin-top:1em"></div>
     </div></div>
     <script>
@@ -80,6 +82,7 @@
       const status = page.querySelector('#mcStatus');
       const keyStatus = page.querySelector('#mcKeyStatus');
       const recent = page.querySelector('#mcRecent');
+      const recentStatus = page.querySelector('#mcRecentStatus');
       const modelButton = page.querySelector('#mcModels');
       const copy = {
         "en": {
@@ -111,7 +114,7 @@
           enabledHelp: "A successful test turns this on. Save to apply.",
           save: "Save",
           recentTitle: "Recent AI clues",
-          recentHelp: "The last 50 clues sent to AI since the server started: what AI identified, its sources, and whether your library had a match. Kept in memory only.",
+          recentHelp: "The last 50 clues sent to AI since the server started: what AI identified, its sources, and whether your library had a match. Kept in memory only. If AI got a clue wrong, clear its result and the next search asks AI again.",
           recentLoad: "Refresh",
           recentEmpty: "No AI clues yet.",
           recentNone: "Nothing identified",
@@ -120,6 +123,13 @@
           recentRoute: "Answered by",
           recentCandidates: "AI identified",
           recentMatches: "Library matches · time",
+          recentAction: "",
+          forget: "Clear result",
+          forgotten: "Cleared",
+          forgetDone: "Cleared. The next search for “{clue}” asks AI again.",
+          clearCache: "Clear all AI results",
+          clearCacheConfirm: "Clear every saved AI result? Later searches ask AI again, which takes longer and uses your AI quota.",
+          clearCacheDone: "All saved AI results were cleared.",
           route_knowledge: "Model knowledge",
           route_quick: "Quick theme check",
           route_web: "Web search",
@@ -165,7 +175,7 @@
           enabledHelp: "測試成功會自動勾選，按「儲存」後生效。",
           save: "儲存",
           recentTitle: "最近的 AI 線索",
-          recentHelp: "伺服器啟動後最近 50 個交給 AI 的線索：AI 判斷成什麼、依據的來源，以及館藏有沒有命中。只保存在記憶體。",
+          recentHelp: "伺服器啟動後最近 50 個交給 AI 的線索：AI 判斷成什麼、依據的來源，以及館藏有沒有命中。只保存在記憶體。AI 判斷錯誤時，可清除該線索的結果，下次搜尋會重新查詢。",
           recentLoad: "重新整理",
           recentEmpty: "目前還沒有 AI 線索。",
           recentNone: "沒有辨認出結果",
@@ -174,6 +184,13 @@
           recentRoute: "回答方式",
           recentCandidates: "AI 判斷",
           recentMatches: "館藏命中 · 耗時",
+          recentAction: "",
+          forget: "清除結果",
+          forgotten: "已清除",
+          forgetDone: "已清除。下次搜尋「{clue}」會重新請 AI 判斷。",
+          clearCache: "清除所有 AI 結果",
+          clearCacheConfirm: "確定要清除所有已儲存的 AI 結果嗎？之後的搜尋會重新請 AI 判斷，比較慢，也會用掉 AI 額度。",
+          clearCacheDone: "已清除所有已儲存的 AI 結果。",
           route_knowledge: "模型知識",
           route_quick: "主題曲快速判斷",
           route_web: "網搜",
@@ -219,7 +236,7 @@
           enabledHelp: "测试成功会自动勾选，点击“保存”后生效。",
           save: "保存",
           recentTitle: "最近的 AI 线索",
-          recentHelp: "服务器启动后最近 50 个交给 AI 的线索：AI 识别成什么、依据的来源，以及媒体库是否命中。只保存在内存中。",
+          recentHelp: "服务器启动后最近 50 个交给 AI 的线索：AI 识别成什么、依据的来源，以及媒体库是否命中。只保存在内存中。AI 判断错误时，可清除该线索的结果，下次搜索会重新查询。",
           recentLoad: "刷新",
           recentEmpty: "目前还没有 AI 线索。",
           recentNone: "没有识别出结果",
@@ -228,6 +245,13 @@
           recentRoute: "回答方式",
           recentCandidates: "AI 识别",
           recentMatches: "媒体库命中 · 耗时",
+          recentAction: "",
+          forget: "清除结果",
+          forgotten: "已清除",
+          forgetDone: "已清除。下次搜索“{clue}”会重新请 AI 判断。",
+          clearCache: "清除所有 AI 结果",
+          clearCacheConfirm: "确定要清除所有已保存的 AI 结果吗？之后的搜索会重新请 AI 判断，速度较慢，也会消耗 AI 额度。",
+          clearCacheDone: "已清除所有已保存的 AI 结果。",
           route_knowledge: "模型知识",
           route_quick: "主题曲快速判断",
           route_web: "网页搜索",
@@ -321,7 +345,7 @@
         const table = document.createElement('table');
         table.style.borderCollapse = 'collapse';
         const head = table.createTHead().insertRow();
-        for (const key of ['recentTime', 'recentClue', 'recentRoute', 'recentCandidates', 'recentMatches']) {
+        for (const key of ['recentTime', 'recentClue', 'recentRoute', 'recentCandidates', 'recentMatches', 'recentAction']) {
           const label = document.createElement('th');
           label.textContent = t(key);
           label.style.textAlign = 'start';
@@ -352,8 +376,26 @@
             found.append(link);
           }
           cell(row, String(read(item, 'Matches')) + ' · ' + (read(item, 'Milliseconds') / 1000).toFixed(1) + ' s');
+          const action = cell(row, '');
+          const forget = document.createElement('button');
+          forget.type = 'button';
+          forget.className = 'raised emby-button';
+          forget.textContent = t('forget');
+          forget.addEventListener('click', () => forgetClue(forget, read(item, 'Clue')));
+          action.append(forget);
         }
         recent.replaceChildren(table);
+      }
+      async function forgetClue(button, clue) {
+        button.disabled = true;
+        try {
+          await request('Forget', { Clue: clue }, true);
+          button.textContent = t('forgotten');
+          recentStatus.textContent = t('forgetDone').replace('{clue}', () => clue);
+        } catch (error) {
+          button.disabled = false;
+          recentStatus.textContent = error.message;
+        }
       }
       function refreshRecent() { showRecent().catch(error => { recent.textContent = error.message; }); }
       page.addEventListener('pageshow', () => {
@@ -373,6 +415,14 @@
           .replace('{title}', () => result.title ?? result.Title);
       }));
       page.querySelector('#mcRecentLoad').addEventListener('click', refreshRecent);
+      page.querySelector('#mcClearCache').addEventListener('click', async event => {
+        if (!window.confirm(t('clearCacheConfirm'))) return;
+        const button = event.currentTarget;
+        button.disabled = true;
+        try { await request('ClearCache', {}, false); recentStatus.textContent = t('clearCacheDone'); }
+        catch (error) { recentStatus.textContent = error.message; }
+        finally { button.disabled = false; }
+      });
       form.addEventListener('submit', event => {
         event.preventDefault();
         run(event.submitter ?? form.querySelector('[type=submit]'), t('saving'), async () => {
