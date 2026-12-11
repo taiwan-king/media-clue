@@ -117,7 +117,14 @@ jobs:
           Path(os.environ['plugin_dir'], 'meta.json').write_text(json.dumps(meta), encoding='utf-8')
           PY
           trap 'docker logs media-clue-ci 2>&1 | tail -80 || true; docker stop media-clue-ci >/dev/null 2>&1 || true' EXIT
-          docker run --detach --rm --name media-clue-ci --network host -v "$testdir/config:/config" -v "$testdir/library:/media:ro" -v "$testdir/music:/music:ro" "jellyfin/jellyfin:12.4.20261026-211555"
+          # Docker Hub sometimes refuses a pull for a moment; retry before treating it as a failure.
+          image="jellyfin/jellyfin:12.4.20261026-211555"
+          for attempt in 1 2 3 4 5; do
+            docker pull -q "$image" && break
+            echo "Image pull failed (attempt $attempt); retrying." >&2
+            sleep $((attempt * 10))
+          done
+          docker run --detach --rm --name media-clue-ci --network host -v "$testdir/config:/config" -v "$testdir/library:/media:ro" -v "$testdir/music:/music:ro" "$image"
           python3 tests/server_smoke.py
           sleep 3
           if ! sudo find "$testdir/config" -name ai-outcomes.json | grep -q .; then
