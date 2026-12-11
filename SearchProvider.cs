@@ -24,7 +24,7 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
     private static readonly Regex ThemeAbbreviation = new(@"(?<![a-z0-9])(?:OP|ED)(?:[1-9][0-9]?)?(?![a-z0-9])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex TrackNumber = new(@"^\s*(?:[0-9]{1,3}[.、)_:–-]\s+|\[[0-9]{1,3}\]\s*)", RegexOptions.CultureInvariant);
     private static readonly Regex LeadingThemeTitle = new(@"^(?:what\s+(?:is|are)\s+)?(?:the\s+)?(?:(?:opening|ending)\s+(?:theme|song)|op|ed)\s+(?:of|from|for)\s+(?<title>.+)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-    private static readonly Regex TrailingSeason = new(@"\s*(?:第[0-9一二三四五六七八九十]+[季期](?:前半|後半|后半|上半|下半)?|(?:season|cour)\s+[0-9]+)\s*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex TrailingSeason = new(@"(?:\s*(?:第[0-9一二三四五六七八九十]+[季期](?:前半|後半|后半|上半|下半)?|(?:season|cour|part)\s+[0-9]+)\s*)+$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     public string Name => "Media Clue";
     public int Priority => 50;
     public MetadataPluginType Type => MetadataPluginType.SearchProvider;
@@ -44,7 +44,9 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
         var kinds = EligibleKinds(query, themes);
         if (kinds.Length == 0) return [];
         var series = themes ? GetSeriesHint(clue) : null;
-        Func<CancellationToken, LibraryTrackHint[]>? findHints = series is { } show ? token => FindTrackHints(id, show, token) : null;
+        Func<CancellationToken, Task<LibraryTrackHint[]>>? findHints = series is { } show
+            ? token => FindTrackHintsAsync(database, id, show, token)
+            : null;
         BaseItem? ReadVisible(Guid itemId) => library.GetItemById<BaseItem>(itemId, user);
         try
         {
@@ -97,22 +99,21 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
         return title.Length is >= 2 and <= 100 ? title : null;
     }
 
-    private LibraryTrackHint[] FindTrackHints(Guid userId, string series, CancellationToken ct)
+    private async Task<LibraryTrackHint[]> FindTrackHintsAsync(ISearchProvider database, Guid userId, string series, CancellationToken ct)
     {
         if (users.GetUserById(userId) is not { } user) return [];
         try
         {
-            var albums = library.GetItemList(new InternalItemsQuery(user)
+            var albums = await database.SearchAsync(new SearchProviderQuery
             {
-                Recursive = true, IncludeItemTypes = [BaseItemKind.MusicAlbum], NameStartsWith = series,
-                Limit = 6, EnableTotalRecordCount = false
-            }, allowExternalContent: false);
+                SearchTerm = series, UserId = userId, IncludeItemTypes = [BaseItemKind.MusicAlbum], Limit = 12
+            }, ct);
             var hints = new List<LibraryTrackHint>();
             var seen = new HashSet<Guid>();
             foreach (var item in albums)
             {
                 ct.ThrowIfCancellationRequested();
-                if (library.GetItemById<BaseItem>(item.Id, user) is not { } album || !WithinSeries(album.Name, series)) continue;
+                if (library.GetItemById<BaseItem>(item.ItemId, user) is not { } album || !WithinSeries(album.Name, series)) continue;
                 var tracks = library.GetItemList(new InternalItemsQuery(user)
                 {
                     ParentId = album.Id, Recursive = true, IncludeItemTypes = [BaseItemKind.Audio],
@@ -243,8 +244,9 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
         return candidate.SeriesNames?.Any(series => WithinSeries(audio.Album, series) || folders.Any(folder => WithinSeries(folder, series))) == true;
     }
 
-    private static bool SameCredit(string name, string local)
+    private static bool SameCredit(string name, string? local)
     {
+        if (string.IsNullOrWhiteSpace(local)) return false;
         if (Same(name, local)) return true;
         var separator = local.IndexOf(" · ", StringComparison.Ordinal);
         return separator > 0 && Same(name, local[..separator]);
