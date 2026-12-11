@@ -14,6 +14,7 @@ FIXTURE_TITLE = 'Media Clue Orbit Fixture?'
 SONG_TITLE = 'Media Clue Signal Fixture'
 SONG_CLUE = '星際信號的片頭曲'
 RECALL_CLUE = 'astronaut who grows potatoes on Mars?'
+QUICK_THEME_CLUE = '亂世千金 OP2?'
 ALBUM_TITLE = '亂世千金倪亞·利斯頓 轉生為嬌弱千金的弒神武人華麗無雙錄'
 ENDING_TITLE = 'Tokimeki Un, Deux, Trois♪'
 OPENING_PATH = f'/music/{ALBUM_TITLE}/opening.mp3'
@@ -74,8 +75,16 @@ class FakeSearch(BaseHTTPRequestHandler):
             if self.headers.get('Authorization') != 'Bearer ' + MOCK_KEY or content.get('model') != 'mock-web-model':
                 self.reply({'error': 'Unexpected knowledge request'}, 400)
                 return
-            self.received_recalls.append(content['input'])
-            known = [{'kind': 'movie', 'title': FIXTURE_TITLE, 'year': 2015}] if content['input'] == RECALL_CLUE else []
+            raw = content['input']
+            self.received_recalls.append(raw)
+            question = json.loads(raw)['question'] if raw.startswith('{') else raw
+            if question == RECALL_CLUE:
+                known = [{'kind': 'movie', 'title': FIXTURE_TITLE, 'year': 2015}]
+            elif question == QUICK_THEME_CLUE:
+                known = [{'kind': 'song', 'title': 'リスポーン!!', 'aliases': ['01. リスポーン!!'], 'artist': '前田佳織里',
+                          'season': 1, 'role': 'op', 'credit': 'OP'}]
+            else:
+                known = []
             text = json.dumps({'candidates': known})
             self.reply({'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': text}]}]})
             return
@@ -217,6 +226,14 @@ def main():
         assert len(FakeSearch.received_clues) == before + 1, FakeSearch.received_clues
         assert find_items(broad, '亂世千金OP?') == {theme_paths[OPENING_PATH]}
         assert len(FakeSearch.received_clues) == before + 2, FakeSearch.received_clues
+        quick = find_items(broad, QUICK_THEME_CLUE)
+        assert quick == {theme_paths[OPENING_PATH]}, quick
+        for _ in range(20):
+            if QUICK_THEME_CLUE in FakeSearch.received_clues:
+                break
+            time.sleep(0.5)
+        else:
+            raise AssertionError('A quick theme answer did not start the full web verification.')
         try:
             request('/MediaClue/Models', {**config, 'apiUrl': 'invalid'}, headers)
         except RuntimeError as exc:
