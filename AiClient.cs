@@ -27,11 +27,11 @@ internal sealed record Candidate(string Kind, string Title, string[]? Aliases, i
     string[]? SeriesNames = null, string? SourceUrl = null, string? Credit = null)
 {
     [JsonIgnore]
-public IEnumerable<string> Names => new[] { Title }.Concat(Aliases ?? []).Where(x => !string.IsNullOrWhiteSpace(x) && x.Length <= 200)
+    public IEnumerable<string> Names => new[] { Title }.Concat(Aliases ?? []).Where(x => !string.IsNullOrWhiteSpace(x) && x.Length <= 200)
         .Distinct(StringComparer.OrdinalIgnoreCase).Take(4);
 
     [JsonIgnore]
-public IEnumerable<string> PerformerNames => new[] { Artist }.OfType<string>().Concat(ArtistAliases ?? [])
+    public IEnumerable<string> PerformerNames => new[] { Artist }.OfType<string>().Concat(ArtistAliases ?? [])
         .Where(name => !string.IsNullOrWhiteSpace(name) && name.Length <= 200).Distinct(StringComparer.OrdinalIgnoreCase).Take(8);
 }
 
@@ -39,106 +39,107 @@ internal sealed record LibraryTrackHint(string Title, string[] Artists, string A
 
 // One line of the administrator's recent clue list. Kept in memory only.
 internal sealed record ClueRecord(DateTimeOffset Time, string Clue, string Route, string[] Candidates, string[] Sources,
-int Matches, long Milliseconds, string? Error = null, string? ErrorEn = null)
+    int Matches, long Milliseconds, string? Error = null, string? ErrorEn = null)
 {
-internal static string[] Describe(IEnumerable<Candidate> candidates) => candidates.Take(12).Select(candidate =>
-candidate.Title + (candidate.Artist is { Length: > 0 } artist ? " – " + artist : string.Empty) +
-(candidate.Year is { } year ? " (" + year + ")" : string.Empty) +
-(candidate.Role is { Length: > 0 } role ? " [" + role.ToUpperInvariant() + (candidate.Season is { } season ? " S" + season : string.Empty) + "]" : string.Empty))
-.ToArray();
+    internal static string[] Describe(IEnumerable<Candidate> candidates) => candidates.Take(12).Select(candidate =>
+        candidate.Title + (candidate.Artist is { Length: > 0 } artist ? " – " + artist : string.Empty) +
+        (candidate.Year is { } year ? " (" + year + ")" : string.Empty) +
+        (candidate.Role is { Length: > 0 } role ? " [" + role.ToUpperInvariant() + (candidate.Season is { } season ? " S" + season : string.Empty) + "]" : string.Empty))
+        .ToArray();
 
-internal static string[] SourcesOf(IEnumerable<Candidate> candidates) => candidates.Select(candidate => candidate.SourceUrl).OfType<string>()
-.Where(url => url.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || url.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
-.Distinct(StringComparer.Ordinal).Take(12).ToArray();
+    internal static string[] SourcesOf(IEnumerable<Candidate> candidates) => candidates.Select(candidate => candidate.SourceUrl).OfType<string>()
+        .Where(url => url.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || url.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+        .Distinct(StringComparer.Ordinal).Take(12).ToArray();
 }
 
 // Successful AI outcomes survive restarts. Keys are hashes, so the file holds no search text or account IDs.
 internal sealed class OutcomeStore(string path, ILogger? logger = null)
 {
-internal static readonly TimeSpan Lifetime = TimeSpan.FromDays(30);
-private const int Capacity = 2000;
-private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
-private readonly object _gate = new();
-private readonly object _fileGate = new();
-private Dictionary<string, StoredOutcome>? _entries;
-private int _saving;
+    internal static readonly TimeSpan Lifetime = TimeSpan.FromDays(30);
+    private const int Capacity = 2000;
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    private readonly object _gate = new();
+    private readonly object _fileGate = new();
+    private Dictionary<string, StoredOutcome>? _entries;
+    private int _saving;
 
-internal sealed record StoredOutcome(DateTimeOffset Saved, Candidate[] Candidates);
+    internal sealed record StoredOutcome(DateTimeOffset Saved, Candidate[] Candidates);
 
-internal Candidate[]? Get(string key)
-{
-lock (_gate)
-{
-var entries = Load();
-if (!entries.TryGetValue(key, out var entry)) return null;
-if (DateTimeOffset.UtcNow - entry.Saved <= Lifetime) return entry.Candidates;
-entries.Remove(key);
-return null;
-}
-}
+    internal Candidate[]? Get(string key)
+    {
+        lock (_gate)
+        {
+            var entries = Load();
+            if (!entries.TryGetValue(key, out var entry)) return null;
+            if (DateTimeOffset.UtcNow - entry.Saved <= Lifetime) return entry.Candidates;
+            entries.Remove(key);
+            return null;
+        }
+    }
 
-internal void Put(string key, Candidate[] candidates)
-{
-lock (_gate)
-{
-var entries = Load();
-entries[key] = new StoredOutcome(DateTimeOffset.UtcNow, candidates);
-if (entries.Count > Capacity)
-foreach (var stale in entries.OrderBy(entry => entry.Value.Saved).Take(entries.Count - Capacity).Select(entry => entry.Key).ToArray())
-entries.Remove(stale);
-}
-// Write shortly after a burst of results instead of once per result.
-if (Interlocked.Exchange(ref _saving, 1) == 0)
-_ = Task.Run(async () =>
-{
-await Task.Delay(TimeSpan.FromSeconds(2));
-Interlocked.Exchange(ref _saving, 0);
-Flush();
-});
-}
+    internal void Put(string key, Candidate[] candidates)
+    {
+        lock (_gate)
+        {
+            var entries = Load();
+            entries[key] = new StoredOutcome(DateTimeOffset.UtcNow, candidates);
+            string[] stale = entries.Count > Capacity
+                ? entries.OrderBy(entry => entry.Value.Saved).Take(entries.Count - Capacity).Select(entry => entry.Key).ToArray()
+                : [];
+            foreach (var old in stale) entries.Remove(old);
+        }
+        // Write shortly after a burst of results instead of once per result.
+        if (Interlocked.Exchange(ref _saving, 1) == 0)
+            _ = Task.Run(async () =>
+        {
+            await Task.Delay(TimeSpan.FromSeconds(2));
+            Interlocked.Exchange(ref _saving, 0);
+            Flush();
+        });
+    }
 
-internal void Flush()
-{
-string text;
-lock (_gate)
-{
-if (_entries is null) return;
-var now = DateTimeOffset.UtcNow;
-text = JsonSerializer.Serialize(_entries.Where(entry => now - entry.Value.Saved <= Lifetime)
-.ToDictionary(entry => entry.Key, entry => entry.Value), Json);
-}
-lock (_fileGate)
-{
-try
-{
-if (System.IO.Path.GetDirectoryName(path) is { Length: > 0 } folder) Directory.CreateDirectory(folder);
-var temp = path + ".tmp";
-File.WriteAllText(temp, text);
-File.Move(temp, path, true);
-}
-catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-{
-logger?.LogWarning("Media Clue could not save cached AI outcomes ({Type}).", ex.GetType().Name);
-}
-}
-}
+    internal void Flush()
+    {
+        string text;
+        lock (_gate)
+        {
+            if (_entries is null) return;
+            var now = DateTimeOffset.UtcNow;
+            text = JsonSerializer.Serialize(_entries.Where(entry => now - entry.Value.Saved <= Lifetime)
+                .ToDictionary(entry => entry.Key, entry => entry.Value), Json);
+        }
+        lock (_fileGate)
+        {
+            try
+            {
+                if (System.IO.Path.GetDirectoryName(path) is { Length: > 0 } folder) Directory.CreateDirectory(folder);
+                var temp = path + ".tmp";
+                File.WriteAllText(temp, text);
+                File.Move(temp, path, true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                logger?.LogWarning("Media Clue could not save cached AI outcomes ({Type}).", ex.GetType().Name);
+            }
+        }
+    }
 
-private Dictionary<string, StoredOutcome> Load()
-{
-if (_entries is not null) return _entries;
-try
-{
-_entries = File.Exists(path)
-? JsonSerializer.Deserialize<Dictionary<string, StoredOutcome>>(File.ReadAllText(path), Json) ?? new Dictionary<string, StoredOutcome>()
-: new Dictionary<string, StoredOutcome>();
-}
-catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or NotSupportedException)
-{
-logger?.LogWarning("Media Clue could not read cached AI outcomes ({Type}); starting with an empty cache.", ex.GetType().Name);
-_entries = new Dictionary<string, StoredOutcome>();
-}
-return _entries;
-}
+    private Dictionary<string, StoredOutcome> Load()
+    {
+        if (_entries is not null) return _entries;
+        try
+        {
+            _entries = File.Exists(path)
+                ? JsonSerializer.Deserialize<Dictionary<string, StoredOutcome>>(File.ReadAllText(path), Json) ?? new Dictionary<string, StoredOutcome>()
+                : new Dictionary<string, StoredOutcome>();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or NotSupportedException)
+        {
+            logger?.LogWarning("Media Clue could not read cached AI outcomes ({Type}); starting with an empty cache.", ex.GetType().Name);
+            _entries = new Dictionary<string, StoredOutcome>();
+        }
+        return _entries;
+    }
 }
 
 public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiClient> logger) : IDisposable
@@ -208,19 +209,19 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
         Return an empty candidates array when unsure.
         """;
     private static readonly TimeSpan FailureLifetime = TimeSpan.FromMinutes(2);
-// Without an administrator limit, a provider that stops responding must not hold a shared search forever.
-// Requests still wait without a limit; only the background work is bounded.
-private static readonly TimeSpan SafetyLimit = TimeSpan.FromMinutes(15);
-// Several accounts searching at once must not exceed the provider's rate limits.
-internal const int MaxWebSearches = 3;
-private static readonly SemaphoreSlim WebSearches = new(MaxWebSearches, MaxWebSearches);
-internal static readonly string[] Efforts = ["minimal", "low", "medium", "high"];
-internal static readonly string[] ContextSizes = ["low", "medium", "high"];
+    // Without an administrator limit, a provider that stops responding must not hold a shared search forever.
+    // Requests still wait without a limit; only the background work is bounded.
+    private static readonly TimeSpan SafetyLimit = TimeSpan.FromMinutes(15);
+    // Several accounts searching at once must not exceed the provider's rate limits.
+    internal const int MaxWebSearches = 3;
+    private static readonly SemaphoreSlim WebSearches = new(MaxWebSearches, MaxWebSearches);
+    internal static readonly string[] Efforts = ["minimal", "low", "medium", "high"];
+    internal static readonly string[] ContextSizes = ["low", "medium", "high"];
     // A request that waited this long was meant for this clue rather than a pause while typing.
     private static readonly TimeSpan CommitAfter = TimeSpan.FromSeconds(4);
     private sealed record SearchOutcome(Candidate[]? Candidates, MediaClueException? Error);
     // Only the service and model change an outcome. Saving unrelated settings keeps every cached result.
-private readonly record struct SearchSlot(string Api, string Model, Guid UserId, string Mode, string Key);
+    private readonly record struct SearchSlot(string Api, string Model, Guid UserId, string Mode, string Key);
     private sealed class PendingSearch(CancellationTokenSource cancel)
     {
         internal CancellationTokenSource Cancel { get; } = cancel;
@@ -234,8 +235,8 @@ private readonly record struct SearchSlot(string Api, string Model, Guid UserId,
     private readonly object _gate = new();
     private readonly Dictionary<SearchSlot, PendingSearch> _pending = new();
     private readonly Dictionary<string, string> _latest = new(StringComparer.Ordinal);
-private readonly LinkedList<ClueRecord> _recent = new();
-private OutcomeStore? _store;
+    private readonly LinkedList<ClueRecord> _recent = new();
+    private OutcomeStore? _store;
 
     internal static string SearchKey(string clue) => string.Join(' ', clue.Normalize(NormalizationForm.FormKC).Trim()
         .TrimEnd('?').Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).ToUpperInvariant();
@@ -310,61 +311,61 @@ private OutcomeStore? _store;
         Slot(config, findHints is null ? Guid.Empty : userId, "web", clue);
 
     private static SearchSlot Slot(PluginConfiguration config, Guid userId, string mode, string clue) =>
-new(config.ApiUrl.Trim().TrimEnd('/'), config.Model.Trim(), userId, mode, SearchKey(clue));
+        new(config.ApiUrl.Trim().TrimEnd('/'), config.Model.Trim(), userId, mode, SearchKey(clue));
 
-private static string StoreKey(SearchSlot slot) => Convert.ToHexString(SHA256.HashData(
-Encoding.UTF8.GetBytes(string.Join('\n', slot.Api, slot.Model, slot.UserId.ToString("N"), slot.Mode, slot.Key))));
+    private static string StoreKey(SearchSlot slot) => Convert.ToHexString(SHA256.HashData(
+        Encoding.UTF8.GetBytes(string.Join('\n', slot.Api, slot.Model, slot.UserId.ToString("N"), slot.Mode, slot.Key))));
 
-private OutcomeStore? Store
-{
-get
-{
-lock (_gate)
-{
-if (_store is null && Plugin.Instance is { } plugin)
-_store = new OutcomeStore(Path.Combine(plugin.DataFolderPath, "ai-outcomes.json"), logger);
-return _store;
-}
-}
-}
+    private OutcomeStore? Store
+    {
+        get
+        {
+            lock (_gate)
+            {
+                if (_store is null && Plugin.Instance is { } plugin)
+                    _store = new OutcomeStore(Path.Combine(plugin.DataFolderPath, "ai-outcomes.json"), logger);
+                return _store;
+            }
+        }
+    }
 
-// Quick theme answers are replaced by the verified list, so only that list and other outcomes are saved.
-private bool TryGetOutcome(SearchSlot slot, [NotNullWhen(true)] out SearchOutcome? outcome)
-{
-if (_cache.TryGetValue<SearchOutcome>(slot, out outcome) && outcome is not null) return true;
-if (slot.Mode != "theme-recall" && Store?.Get(StoreKey(slot)) is { } saved)
-{
-outcome = new SearchOutcome(saved, null);
-_cache.Set(slot, outcome, new MemoryCacheEntryOptions { Size = 1 });
-return true;
-}
-outcome = null;
-return false;
-}
+    // Quick theme answers are replaced by the verified list, so only that list and other outcomes are saved.
+    private bool TryGetOutcome(SearchSlot slot, [NotNullWhen(true)] out SearchOutcome? outcome)
+    {
+        if (_cache.TryGetValue<SearchOutcome>(slot, out outcome) && outcome is not null) return true;
+        if (slot.Mode != "theme-recall" && Store?.Get(StoreKey(slot)) is { } saved)
+        {
+            outcome = new SearchOutcome(saved, null);
+            _cache.Set(slot, outcome, new MemoryCacheEntryOptions { Size = 1 });
+            return true;
+        }
+        outcome = null;
+        return false;
+    }
 
-// Hooks for checking the shared-search rules without an AI service.
-internal Task<Candidate[]> ShareAsync(PluginConfiguration config, string mode, string clue, string owner, TimeSpan? wait,
-CancellationToken ct, Func<CancellationToken, Task<Candidate[]>> run) =>
-AwaitOutcomeAsync(Slot(config, Guid.Empty, mode, clue), owner, wait, ct, "test", "-", run);
+    // Hooks for checking the shared-search rules without an AI service.
+    internal Task<Candidate[]> ShareAsync(PluginConfiguration config, string mode, string clue, string owner, TimeSpan? wait,
+        CancellationToken ct, Func<CancellationToken, Task<Candidate[]>> run) =>
+        AwaitOutcomeAsync(Slot(config, Guid.Empty, mode, clue), owner, wait, ct, "test", "-", run);
 
-internal void StartShared(PluginConfiguration config, string mode, string clue, string owner, Func<CancellationToken, Task<Candidate[]>> run) =>
-Join(Slot(config, Guid.Empty, mode, clue), owner, false, "test", "-", run);
+    internal void StartShared(PluginConfiguration config, string mode, string clue, string owner, Func<CancellationToken, Task<Candidate[]>> run) =>
+        Join(Slot(config, Guid.Empty, mode, clue), owner, false, "test", "-", run);
 
-internal void Record(ClueRecord record)
-{
-lock (_recent)
-{
-_recent.AddFirst(record);
-while (_recent.Count > 50) _recent.RemoveLast();
-}
-}
+    internal void Record(ClueRecord record)
+    {
+        lock (_recent)
+        {
+            _recent.AddFirst(record);
+            while (_recent.Count > 50) _recent.RemoveLast();
+        }
+    }
 
-internal ClueRecord[] RecentClues()
-{
-lock (_recent) return _recent.ToArray();
-}
+    internal ClueRecord[] RecentClues()
+    {
+        lock (_recent) return _recent.ToArray();
+    }
 
-private Func<CancellationToken, Task<Candidate[]>> WebSearch(PluginConfiguration config, string clue, string reference, string request,
+    private Func<CancellationToken, Task<Candidate[]>> WebSearch(PluginConfiguration config, string clue, string reference, string request,
         Func<CancellationToken, Task<LibraryTrackHint[]>>? findHints) => async token =>
         {
             var hints = findHints is null ? null : await findHints(token);
@@ -487,7 +488,7 @@ private Func<CancellationToken, Task<Candidate[]>> WebSearch(PluginConfiguration
             var options = new MemoryCacheEntryOptions { Size = 1 };
             if (outcome.Error is not null) options.AbsoluteExpirationRelativeToNow = FailureLifetime;
             _cache.Set(slot, outcome, options);
-if (outcome.Error is null && slot.Mode != "theme-recall") Store?.Put(StoreKey(slot), outcome.Candidates ?? []);
+            if (outcome.Error is null && slot.Mode != "theme-recall") Store?.Put(StoreKey(slot), outcome.Candidates ?? []);
             return outcome;
         }
         catch (OperationCanceledException) when (entry.Cancel.IsCancellationRequested && !hostLifetime.ApplicationStopping.IsCancellationRequested)
@@ -600,17 +601,17 @@ if (outcome.Error is null && slot.Mode != "theme-recall") Store?.Put(StoreKey(sl
             }
         }
         var acquired = false;
-logger.LogInformation("Media Clue {Search} request {Request}: starting AI web search ({Scope}) with {LibraryHints} library track hints.",
+        logger.LogInformation("Media Clue {Search} request {Request}: starting AI web search ({Scope}) with {LibraryHints} library track hints.",
             reference, request, scope, libraryHints?.Length ?? 0);
         try
         {
             if (!WebSearches.Wait(0))
-{
-logger.LogInformation("Media Clue {Search} request {Request}: waiting for one of {Limit} AI web search slots.", reference, request, MaxWebSearches);
-await WebSearches.WaitAsync(ct);
-}
-acquired = true;
-var candidates = await SendAsync(config, "responses", new
+            {
+                logger.LogInformation("Media Clue {Search} request {Request}: waiting for one of {Limit} AI web search slots.", reference, request, MaxWebSearches);
+                await WebSearches.WaitAsync(ct);
+            }
+            acquired = true;
+            var candidates = await SendAsync(config, "responses", new
             {
                 model = config.Model,
                 input = libraryHints is { Length: > 0 }
@@ -638,7 +639,7 @@ var candidates = await SendAsync(config, "responses", new
         finally
         {
             if (acquired) WebSearches.Release();
-logger.LogInformation("Media Clue {Search} request {Request}: AI web search ({Scope}) {Outcome} after {Milliseconds:F0} ms. Reported {ReportedCandidates} AI candidates, accepted {AcceptedCandidates}. Headers {Headers:F0} ms, first search event {FirstSearch:F0} ms, last search completion {LastSearch:F0} ms, first text {FirstText:F0} ms.",
+            logger.LogInformation("Media Clue {Search} request {Request}: AI web search ({Scope}) {Outcome} after {Milliseconds:F0} ms. Reported {ReportedCandidates} AI candidates, accepted {AcceptedCandidates}. Headers {Headers:F0} ms, first search event {FirstSearch:F0} ms, last search completion {LastSearch:F0} ms, first text {FirstText:F0} ms.",
                 reference, request, scope, acceptedCandidates.HasValue ? "completed" : "ended without a result", Elapsed(),
                 reportedCandidates, acceptedCandidates, headers, firstSearch, lastSearch, firstText);
         }
@@ -854,18 +855,22 @@ logger.LogInformation("Media Clue {Search} request {Request}: AI web search ({Sc
     }
 
     // Optional provider tuning. Left unset, requests stay exactly as before so every compatible service accepts them.
-internal static JsonNode Shape(PluginConfiguration config, string resource, object body)
-{
-var node = JsonSerializer.SerializeToNode(body, WebJson)!;
-if (resource != "responses" || node is not JsonObject request) return node;
-if (Efforts.Contains(config.ReasoningEffort)) request["reasoning"] = new JsonObject { ["effort"] = config.ReasoningEffort };
-if (ContextSizes.Contains(config.SearchContextSize) && request["tools"] is JsonArray tools)
-foreach (var tool in tools.OfType<JsonObject>())
-if ((string?)tool["type"] == "web_search") tool["search_context_size"] = config.SearchContextSize;
-return request;
-}
+    internal static JsonNode Shape(PluginConfiguration config, string resource, object body)
+    {
+        var node = JsonSerializer.SerializeToNode(body, WebJson)!;
+        if (resource != "responses" || node is not JsonObject request) return node;
+        if (Efforts.Contains(config.ReasoningEffort)) request["reasoning"] = new JsonObject { ["effort"] = config.ReasoningEffort };
+        if (ContextSizes.Contains(config.SearchContextSize) && request["tools"] is JsonArray tools)
+        {
+            foreach (var tool in tools.OfType<JsonObject>())
+            {
+                if ((string?)tool["type"] == "web_search") tool["search_context_size"] = config.SearchContextSize;
+            }
+        }
+        return request;
+    }
 
-private static async Task<T> SendAsync<T>(PluginConfiguration config, string resource, object? body,
+    private static async Task<T> SendAsync<T>(PluginConfiguration config, string resource, object? body,
         Func<HttpContent, CancellationToken, Task<T>> read, bool stream, TimeSpan? limit, CancellationToken ct)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -892,8 +897,8 @@ private static async Task<T> SendAsync<T>(PluginConfiguration config, string res
         element.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
     public void Dispose()
-{
-_store?.Flush();
-_cache.Dispose();
-}
+    {
+        _store?.Flush();
+        _cache.Dispose();
+    }
 }
