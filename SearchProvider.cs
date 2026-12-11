@@ -35,15 +35,22 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
             await Task.Delay(220, ct);
             var candidates = await ai.ResolveAsync(config, id, clue, ct);
             var kinds = EligibleKinds(query);
-            var matches = await LookupAsync(database, query, candidates, kinds,
-                itemId => library.GetItemById<BaseItem>(itemId, user), ct);
-            if (matches.Count == 0 && candidates.Length == 1 && config.ShowDeviceMessages && messages.CanNotify(id))
+            BaseItem? ReadVisible(Guid itemId) => library.GetItemById<BaseItem>(itemId, user);
+            var matches = await LookupAsync(database, query, candidates, kinds, ReadVisible, ct);
+            if (candidates.Length > 0 && (matches.Count == 0 || candidates.Length > 1) &&
+                config.ShowDeviceMessages && messages.CanNotify(id))
             {
-                // Native clients often request movies and songs in parallel. Check all visible
-                // supported types before saying a candidate is absent from the library.
-                var global = await LookupAsync(database, new SearchProviderQuery { SearchTerm = clue, UserId = id },
-                    candidates, Supported, itemId => library.GetItemById<BaseItem>(itemId, user), ct);
-                if (global.Count == 0) await messages.NotifyAsync(id, clue, candidates[0].Title, ct);
+                // Clients request media types separately. Check each candidate against the entire
+                // library available to the same user before labeling it as unmatched.
+                var globalQuery = new SearchProviderQuery { SearchTerm = clue, UserId = id };
+                var missing = new List<Candidate>();
+                foreach (var candidate in candidates)
+                {
+                    if ((await LookupAsync(database, globalQuery, [candidate], Supported, ReadVisible, ct)).Count == 0)
+                        missing.Add(candidate);
+                }
+                if (missing.Count > 0)
+                    await messages.NotifyAsync(id, clue, missing, HasAiPrefix(query.SearchTerm?.TrimStart() ?? string.Empty), ct);
             }
             return matches.Take(Math.Clamp(query.Limit ?? 12, 1, 30)).ToArray();
         }
@@ -67,13 +74,24 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
     {
         var query = input?.Trim();
         if (string.IsNullOrEmpty(query) || query.Length > 600) return null;
-        if (query.StartsWith("AI ", StringComparison.OrdinalIgnoreCase) || query.StartsWith("AI:", StringComparison.OrdinalIgnoreCase) || query.StartsWith("AI：", StringComparison.OrdinalIgnoreCase))
+        if (HasAiPrefix(query))
         {
             var clue = query[3..].Trim();
             return clue.Length >= 3 ? clue : null;
         }
-        return auto && query.Length >= 8 && (query.EndsWith('?') || query.EndsWith('？') ||
-            CluePhrases.Any(text => query.Contains(text, StringComparison.OrdinalIgnoreCase))) ? query : null;
+        return auto && (HasThemeSuffix(query) || query.Length >= 8 && (query.EndsWith('?') || query.EndsWith('？') ||
+            CluePhrases.Any(text => query.Contains(text, StringComparison.OrdinalIgnoreCase)))) ? query : null;
+    }
+
+    private static bool HasAiPrefix(string query) => query.StartsWith("AI ", StringComparison.OrdinalIgnoreCase) ||
+        query.StartsWith("AI:", StringComparison.OrdinalIgnoreCase) || query.StartsWith("AI：", StringComparison.OrdinalIgnoreCase);
+
+    private static bool HasThemeSuffix(string query)
+    {
+        var titleAndSuffix = query.TrimEnd('?', '？').TrimEnd();
+        if (titleAndSuffix.Length < 4 || char.IsAsciiLetterOrDigit(titleAndSuffix[^3])) return false;
+        var suffix = titleAndSuffix.AsSpan(^2);
+        return suffix.Equals("OP", StringComparison.OrdinalIgnoreCase) || suffix.Equals("ED", StringComparison.OrdinalIgnoreCase);
     }
 
     private static async Task<List<SearchResult>> LookupAsync(ISearchProvider database, SearchProviderQuery query,
@@ -133,7 +151,7 @@ public sealed class DeviceMessages(IHttpContextAccessor context, ISessionManager
 
     internal bool CanNotify(Guid userId) => FindSession(userId) is not null;
 
-    internal async Task NotifyAsync(Guid userId, string clue, string title, CancellationToken ct)
+    internal async Task NotifyAsync(Guid userId, string clue, IReadOnlyList<Candidate> missing, bool explicitSearch, CancellationToken ct)
     {
         if (ct.IsCancellationRequested || FindSession(userId) is not { } sessionId) return;
         var key = (sessionId, clue);
@@ -142,7 +160,7 @@ public sealed class DeviceMessages(IHttpContextAccessor context, ISessionManager
             if (_recent.TryGetValue(key, out _)) return;
             _recent.Set(key, true, new MemoryCacheEntryOptions { Size = 1, AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(30) });
         }
-        var safeTitle = new string(title.Where(c => !char.IsControl(c)).Take(48).ToArray());
+        var names = DescribeCandidates(missing);
         var locale = context.HttpContext?.Request.GetTypedHeaders().AcceptLanguage
             .OrderByDescending(language => language.Quality ?? 1)
             .FirstOrDefault()?.Value.ToString();
@@ -154,11 +172,24 @@ public sealed class DeviceMessages(IHttpContextAccessor context, ISessionManager
             await sessions.SendMessageCommand(sessionId, sessionId, new MessageCommand
             {
                 Header = simplified ? "媒体线索" : chinese ? "媒體線索" : "Media Clue",
-                Text = simplified ? $"《{safeTitle}》在媒体库中未找到" : chinese ? $"《{safeTitle}》館藏查無" : $"{safeTitle} was not found in your library.",
-                TimeoutMs = 4000
+                Text = simplified ? $"媒体库未匹配到这些网页搜索候选。{names}" : chinese
+                    ? $"館藏未配對到這些網搜候選。{names}" : $"No library matches for these web search candidates. {names}",
+                TimeoutMs = explicitSearch ? null : 9000
             }, ct);
         }
         catch (Exception ex) { logger.LogDebug("Could not display Media Clue message ({Type}).", ex.GetType().Name); }
+    }
+
+    internal static string DescribeCandidates(IReadOnlyList<Candidate> candidates)
+    {
+        static string PlainText(string text, int limit) => new string(text.Where(c => !char.IsControl(c)).Take(limit).ToArray())
+            .Trim().Replace('<', '‹').Replace('>', '›');
+        return string.Join(" / ", candidates.Select(candidate =>
+        {
+            var title = PlainText(candidate.Title, 64);
+            var artist = candidate.Kind == "song" ? candidate.PerformerNames.FirstOrDefault() : null;
+            return artist is null ? $"「{title}」" : $"「{title}」 — {PlainText(artist, 48)}";
+        }).Distinct(StringComparer.OrdinalIgnoreCase).Take(3));
     }
 
     private string? FindSession(Guid userId)
