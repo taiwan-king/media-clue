@@ -1,12 +1,18 @@
 # 媒體線索 · Media Clue
 
-<img src="icon.svg" width="96" height="96" alt="媒體線索的放大鏡與聲波圖示">
+<img src="icon.svg" width="96" height="96" alt="Media Clue">
 
 媒體線索讓 Jellyfin 的搜尋框接受描述。AI 會自行搜尋公開網頁以辨認電影、影集或歌曲，插件再用目前帳號的權限核對館藏。找到的項目會出現在原生搜尋結果，可直接開啟或播放。
+
+[中文使用方式](#搜尋) · [English setup and usage](#english)
+
+Media Clue lets you describe a movie, series, or song in Jellyfin search. It identifies what you mean from public web sources and looks for matches in your library.
 
 ## 安裝
 
 複製下面的網址，貼到 Jellyfin **控制台 → 擴充功能 → 管理倉庫 → 新增儲存庫**。名稱可填 **Media Clue**。
+
+Paste this URL into Jellyfin **Dashboard → Plugins → Repositories → Add Repository**. Name it **Media Clue**.
 
 ```text
 https://github.com/taiwan-king/media-clue/releases/latest/download/manifest.json
@@ -18,9 +24,11 @@ Jellyfin 的網址和原本的 App 可繼續使用。插件執行所需的 AI AP
 
 ## 搜尋
 
-可直接輸入「有一部片是太空人在火星種馬鈴薯」。也可以在搜尋框輸入「AI 那首歌的前奏像太空通訊，歌詞提到地面控制中心」明確啟動辨認。
+用 `AI `、`AI:` 或 `AI：` 開頭可指定網搜。開啟自動辨識時，插件會辨認問號、常見問句和片頭曲線索，例如「有一部片是太空人在火星種馬鈴薯」、「星際信號的片頭曲」和「星際信號OP」。一般問句至少需 8 個字元，接在作品名稱後的 OP 或 ED 也適用於短句。館藏有完整名稱命中時，自動模式優先使用原生搜尋。
 
-一般片名搜尋走原有流程。網搜服務逾時或回應不支援網搜時，原有的搜尋結果仍可使用。確認辨認單一作品但在目前帳號的館藏查無時，支援裝置訊息的 App 可顯示一則短提示。
+設定頁依 Jellyfin 的介面語言顯示英文、繁體中文或簡體中文，其他介面語言會顯示英文。
+
+一般片名搜尋走原有流程。網搜服務逾時或回應不支援網搜時，原有的搜尋結果仍可使用。網搜辨認後，支援裝置訊息的 App 可以顯示目前帳號館藏未配對到的候選，最多三筆，歌曲會附歌手。
 
 ## 資料流向
 
@@ -29,3 +37,13 @@ Jellyfin 的網址和原本的 App 可繼續使用。插件執行所需的 AI AP
 ## 建置與發行
 
 GitHub Actions 負責編譯、檢查與封裝。每次主分支更新會產生可供測試的 ZIP 與清單。維護者可在確認測試結果後手動執行發行工作流程。
+
+## English
+
+1. Add the [repository URL above](#安裝) in your Jellyfin dashboard. Open the plugin catalog, install **Media Clue**, and restart when prompted. Use the same repository URL for future updates.
+2. In the plugin settings, enter the AI API base URL and key. Load the model list or enter a model ID. Select **Test web search**. After the test succeeds, enable AI web search and save.
+3. Use a clue in Jellyfin search such as `opening theme for Orbit Signal` or `Orbit Signal OP`. Start with `AI ` or `AI:` to explicitly request a web search. Automatic detection recognizes questions and theme-song clues and gives exact library titles priority. Matching items appear in native results. Apps with device messaging can show up to three identified candidates missing from the library, including song performers.
+
+The AI provider must offer a Responses API with the `web_search` tool. The settings page follows Jellyfin’s display language for English, Traditional Chinese, and Simplified Chinese. Other interface languages use English.
+
+The AI provider receives the search clue and identification instructions. Jellyfin checks matches on the server using the current user’s library permissions. The key is saved in the server’s plugin settings.

@@ -77,7 +77,7 @@ public sealed class SettingsController(AiClient web) : ControllerBase
         }
         catch (MediaClueException ex)
         {
-            return BadRequest(new { error = ex.Message });
+            return Failed(ex);
         }
     }
 
@@ -85,7 +85,7 @@ public sealed class SettingsController(AiClient web) : ControllerBase
     public async Task<IActionResult> Models(SettingsRequest request, CancellationToken ct)
     {
         try { return Ok(new { models = await web.ModelsAsync(Read(request, false), ct) }); }
-        catch (MediaClueException ex) { return BadRequest(new { error = ex.Message }); }
+        catch (MediaClueException ex) { return Failed(ex); }
     }
 
     [HttpPost("Test")]
@@ -97,12 +97,20 @@ public sealed class SettingsController(AiClient web) : ControllerBase
                 "Identify the feature film in which a stranded astronaut grows potatoes on Mars.", ct);
             if (result.Length == 0)
             {
-                return BadRequest(new { error = "網搜已執行，模型沒有交出可用的作品辨認結果。" });
+                return BadRequest(new
+                {
+                    error = "網搜已執行，模型沒有交出可用的作品辨認結果。",
+                    errorEn = "The model searched the web but did not identify a title.",
+                    errorHans = "模型已执行网页搜索，但未识别出作品。"
+                });
             }
             return Ok(new { title = result[0].Title });
         }
-        catch (MediaClueException ex) { return BadRequest(new { error = ex.Message }); }
+        catch (MediaClueException ex) { return Failed(ex); }
     }
+
+    private BadRequestObjectResult Failed(MediaClueException ex) =>
+        BadRequest(new { error = ex.Message, errorEn = ex.EnglishMessage, errorHans = ex.SimplifiedMessage });
 
     private static PluginConfiguration Read(SettingsRequest request, bool requireModel)
     {
@@ -110,7 +118,7 @@ public sealed class SettingsController(AiClient web) : ControllerBase
         var url = (request.ApiUrl ?? string.Empty).Trim();
         var model = (request.Model ?? string.Empty).Trim();
         _ = AiClient.Endpoint(url, "models");
-        if (requireModel && model.Length == 0) throw new MediaClueException("請先選擇或輸入模型 ID。");
+        if (requireModel && model.Length == 0) throw new MediaClueException("請先選擇或輸入模型 ID。", englishMessage: "Select or enter a model ID first.", simplifiedMessage: "请先选择或输入模型 ID。");
         var key = request.ClearKey ? string.Empty : string.IsNullOrWhiteSpace(request.ApiKey)
             ? current.ApiKey : request.ApiKey.Trim();
         return new PluginConfiguration

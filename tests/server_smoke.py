@@ -9,7 +9,9 @@ from urllib.request import Request, urlopen
 
 
 SERVER = os.environ.get('MEDIA_CLUE_TEST_SERVER', 'http://127.0.0.1:8096')
-FIXTURE_TITLE = 'Media Clue Orbit Fixture'
+FIXTURE_TITLE = 'Media Clue Orbit Fixture?'
+SONG_TITLE = 'Media Clue Signal Fixture'
+SONG_CLUE = '星際信號的片頭曲'
 MOCK_KEY = 'media-clue-fictional-test-key'
 AUTH = {'Authorization': 'MediaBrowser Client="Media Clue CI", Device="Hosted test", DeviceId="media-clue-ci", Version="0.1"'}
 
@@ -30,6 +32,8 @@ def request(path, data=None, headers=None):
 
 
 class FakeSearch(BaseHTTPRequestHandler):
+    received_clues = []
+
     def log_message(self, *args):
         pass
 
@@ -61,7 +65,13 @@ class FakeSearch(BaseHTTPRequestHandler):
         if self.path != '/v1/responses' or self.headers.get('Authorization') != 'Bearer ' + MOCK_KEY or content.get('model') != 'mock-web-model' or content.get('tools') != [{'type': 'web_search'}] or content.get('tool_choice') != 'required' or content.get('stream') is not True:
             self.reply({'error': 'Unexpected web search request'}, 400)
             return
-        result = json.dumps({'candidates': [{'kind': 'movie', 'title': FIXTURE_TITLE, 'year': 2015}]})
+        self.received_clues.append(content.get('input'))
+        if content.get('input') == SONG_CLUE:
+            candidate = {'kind': 'song', 'title': SONG_TITLE, 'artist': 'Hoshino Test',
+                         'artistAliases': ['星野テスト'], 'album': 'Anime soundtrack'}
+        else:
+            candidate = {'kind': 'movie', 'title': FIXTURE_TITLE, 'year': 2015}
+        result = json.dumps({'candidates': [candidate]})
         message = {'type': 'message', 'content': [{'type': 'output_text', 'text': result}]}
         events = [
             {'type': 'response.web_search_call.completed', 'item_id': 'ws-fixture'},
@@ -108,24 +118,40 @@ def main():
         assert field(request('/MediaClue/Test', config, headers), 'Title') == FIXTURE_TITLE
         params = urlencode({'name': 'CI Films', 'collectionType': 'movies', 'paths': '/media', 'refreshLibrary': 'false'})
         request('/Library/VirtualFolders?' + params, {'libraryOptions': {'enableInternetProviders': False}}, headers)
+        music = urlencode({'name': 'CI Music', 'collectionType': 'music', 'paths': '/music', 'refreshLibrary': 'false'})
+        request('/Library/VirtualFolders?' + music, {'libraryOptions': {'enableInternetProviders': False}}, headers)
         request('/Library/Refresh', {}, headers)
         base = {'userId': user_id, 'includeItemTypes': 'Movie', 'recursive': 'true', 'limit': 10}
         for attempt in range(45):
             if attempt == 20:
                 request('/Library/Refresh', {}, headers)
-            ordinary = request('/Items?' + urlencode({**base, 'searchTerm': FIXTURE_TITLE}), headers=headers)
+            ordinary = request('/Items?' + urlencode({**base, 'searchTerm': FIXTURE_TITLE.rstrip('?')}), headers=headers)
             items = field(ordinary, 'Items') or []
             known = next((item for item in items if field(item, 'Name') == FIXTURE_TITLE), None)
-            if known is not None:
+            songs = {**base, 'includeItemTypes': 'Audio', 'fields': 'Path'}
+            tracks = request('/Items?' + urlencode({**songs, 'searchTerm': SONG_TITLE}), headers=headers)
+            paths = {field(track, 'Path'): field(track, 'Id') for track in field(tracks, 'Items') or []}
+            if known is not None and '/music/original.mp3' in paths and '/music/cover.mp3' in paths:
                 break
             time.sleep(2)
         else:
             visible = request('/Items?' + urlencode(base), headers=headers)
             titles = [field(item, 'Name') for item in field(visible, 'Items') or []]
-            raise RuntimeError(f'The fixture did not appear in the normal library search. Visible titles: {titles}')
+            raise RuntimeError(f'The fixtures did not appear in normal library search. Movies: {titles}; music: {list(paths)}')
+        direct = request('/Items?' + urlencode({**base, 'searchTerm': FIXTURE_TITLE}), headers=headers)
+        assert any(field(item, 'Id') == field(known, 'Id') for item in field(direct, 'Items')), direct
+        assert FIXTURE_TITLE not in FakeSearch.received_clues, 'An exact library title was sent to AI.'
         enriched = request('/Items?' + urlencode({**base, 'searchTerm': 'AI astronaut stranded on Mars growing potatoes'}), headers=headers)
         assert any(field(item, 'Id') == field(known, 'Id') for item in field(enriched, 'Items')), enriched
-        print('Loaded plugin, saved server-side credentials, listed models, tested web tools, and returned the real library item through native search.', flush=True)
+        song_result = request('/Items?' + urlencode({**songs, 'searchTerm': SONG_CLUE}), headers=headers)
+        assert {field(item, 'Id') for item in field(song_result, 'Items')} == {paths['/music/original.mp3']}, song_result
+        try:
+            request('/MediaClue/Models', {**config, 'apiUrl': 'invalid'}, headers)
+        except RuntimeError as exc:
+            assert '"errorEn"' in str(exc) and '"errorHans"' in str(exc) and 'Enter an HTTP or HTTPS' in str(exc), exc
+        else:
+            raise AssertionError('Invalid settings did not return localized errors.')
+        print('Verified the packaged plugin, localized errors, and native search for the movie and opening theme.', flush=True)
         fake.shutdown()
 
 
