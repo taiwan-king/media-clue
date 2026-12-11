@@ -55,7 +55,7 @@ jobs:
               'overview': 'AI web search for your library / 媒體線索：AI 網搜與館藏搜尋', 'owner': os.environ['GITHUB_REPOSITORY_OWNER'],
               'category': 'General', 'imageUrl': base + 'thumb.png', 'versions': [
                   {'version': version + '.0', 'targetAbi': abi, 'checksum': hashlib.md5(file.read_bytes()).hexdigest(),
-                   'changelog': 'Natural theme-song clues, original artist matching, and English and Chinese settings. / 可直接詢問片頭曲，改善歌曲比對，並新增英語、繁中和簡中介面。',
+                   'changelog': 'Theme-song clues, song names for missing tracks, exact-title priority, and multilingual settings. / 可直接詢問片頭曲、顯示館藏未配對的歌名、優先比對完整片名，並提供英文、繁中和簡中介面。',
                    'sourceUrl': base + file.name,
                    'timestamp': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}]}]
           Path('dist/manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + chr(10), encoding='utf-8')
@@ -80,7 +80,7 @@ jobs:
             -metadata title='Media Clue Signal Fixture' -metadata artist='星野テスト' -metadata album='Original single' "$testdir/music/original.mp3"
           ffmpeg -hide_banner -loglevel error -f lavfi -i anullsrc=r=44100:cl=stereo -t 1 -c:a libmp3lame \
             -metadata title='Media Clue Signal Fixture' -metadata artist='Another performer' -metadata album='Other album' "$testdir/music/cover.mp3"
-          printf '%s' '<movie><title>Media Clue Orbit Fixture</title><year>2015</year></movie>' > "$testdir/library/Media Clue Orbit Fixture (2015)/movie.nfo"
+          printf '%s' '<movie><title>Media Clue Orbit Fixture?</title><year>2015</year></movie>' > "$testdir/library/Media Clue Orbit Fixture (2015)/movie.nfo"
           unzip -q "dist/MediaClue_$version.zip" -d "$plugin_dir"
           python3 - <<'PY'
           import json, os
