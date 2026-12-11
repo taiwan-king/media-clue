@@ -65,13 +65,16 @@ internal sealed class OutcomeStore(string path, ILogger? logger = null)
 
     internal sealed record StoredOutcome(DateTimeOffset Saved, Candidate[] Candidates, string? Clue = null);
 
-    internal Candidate[]? Get(string key)
+    internal Candidate[]? Get(string key) => GetEntry(key)?.Candidates;
+
+    // Empty answers are no longer saved. Ones saved by older versions are ignored, so those clues are asked again.
+    internal StoredOutcome? GetEntry(string key)
     {
         lock (_gate)
         {
             var entries = Load();
             if (!entries.TryGetValue(key, out var entry)) return null;
-            if (DateTimeOffset.UtcNow - entry.Saved <= Lifetime) return entry.Candidates;
+            if (entry.Candidates is { Length: > 0 } && DateTimeOffset.UtcNow - entry.Saved <= Lifetime) return entry;
             entries.Remove(key);
             return null;
         }
@@ -234,6 +237,7 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
         Return an empty candidates array when unsure.
         """;
     private static readonly TimeSpan FailureLifetime = TimeSpan.FromMinutes(2);
+    internal static readonly TimeSpan EmptyLifetime = TimeSpan.FromMinutes(10);
     // Without an administrator limit, a provider that stops responding must not hold a shared search forever.
     // Requests still wait without a limit; only the background work is bounded.
     private static readonly TimeSpan SafetyLimit = TimeSpan.FromMinutes(15);
@@ -311,6 +315,11 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
     internal bool HasOutcome(PluginConfiguration config, Guid userId, string clue, Func<CancellationToken, Task<LibraryTrackHint[]>>? findHints) =>
         TryGetOutcome(WebSlot(config, userId, clue, findHints), out _);
 
+    // True once the web search for this clue has finished with at least one candidate. An empty web answer does not
+    // replace a library match from the knowledge pass.
+    internal bool HasVerifiedOutcome(PluginConfiguration config, Guid userId, string clue) =>
+        TryGetOutcome(WebSlot(config, userId, clue, null), out var outcome) && outcome.Candidates is { Length: > 0 };
+
     // Starts the web search without waiting for it. Nobody waits for it yet, so it is committed: a newer clue from the
     // same device must not stop it as abandoned.
     internal void Prefetch(PluginConfiguration config, Guid userId, string clue, string owner, string reference, string request,
@@ -359,10 +368,11 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
     private bool TryGetOutcome(SearchSlot slot, [NotNullWhen(true)] out SearchOutcome? outcome)
     {
         if (_cache.TryGetValue<SearchOutcome>(slot, out outcome) && outcome is not null) return true;
-        if (slot.Mode != "theme-recall" && Store?.Get(StoreKey(slot)) is { } saved)
+        if (slot.Mode != "theme-recall" && Store?.GetEntry(StoreKey(slot)) is { } saved)
         {
-            outcome = new SearchOutcome(saved, null);
-            Remember(slot, outcome, new MemoryCacheEntryOptions { Size = 1 });
+            outcome = new SearchOutcome(saved.Candidates, null);
+            // Memory follows the saved copy's expiry, so a restart does not extend or shorten it.
+            Remember(slot, outcome, new MemoryCacheEntryOptions { Size = 1, AbsoluteExpiration = saved.Saved + OutcomeStore.Lifetime });
             return true;
         }
         outcome = null;
@@ -549,9 +559,11 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
             // Jellyfin can reopen saved search URLs without user input. Keep results; let failures expire so a
             // temporary provider problem does not last until the server restarts.
             var options = new MemoryCacheEntryOptions { Size = 1 };
-            if (outcome.Error is not null) options.AbsoluteExpirationRelativeToNow = FailureLifetime;
+            // An empty answer may only mean the sources were thin that time, so ask again soon instead of for 30 days.
+            var found = outcome.Candidates is { Length: > 0 };
+            options.AbsoluteExpirationRelativeToNow = outcome.Error is not null ? FailureLifetime : found ? OutcomeStore.Lifetime : EmptyLifetime;
             Remember(slot, outcome, options);
-            if (outcome.Error is null && slot.Mode != "theme-recall") Store?.Put(StoreKey(slot), outcome.Candidates ?? [], ClueHash(slot.Key));
+            if (found && slot.Mode != "theme-recall") Store?.Put(StoreKey(slot), outcome.Candidates!, ClueHash(slot.Key));
             return outcome;
         }
         catch (OperationCanceledException) when (entry.Cancel.IsCancellationRequested && !hostLifetime.ApplicationStopping.IsCancellationRequested)
@@ -696,7 +708,8 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
         }
         catch (MediaClueException ex)
         {
-            logger.LogWarning("Media Clue {Search} request {Request}: AI web search failed. {Reason}", reference, request, ex.EnglishMessage);
+            logger.LogWarning("Media Clue {Search} request {Request}: AI web search failed. {Reason} {Detail}", reference, request, ex.EnglishMessage,
+            ex.InnerException?.Message ?? string.Empty);
             throw;
         }
         finally
