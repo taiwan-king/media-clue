@@ -13,7 +13,7 @@ async function verifyLocale(locale, expected) {
   const form = {
     elements: {
       ApiUrl: { value: 'https://example.org/v1' }, ApiKey: { value: '' }, Model: { value: 'sample-model' },
-      Enabled: { checked: true }, AutoDetect: { checked: true }, ShowDeviceMessages: { checked: false },
+      Enabled: { checked: true }, AutoDetect: { checked: true },
       TimeoutSeconds: { value: '12' }, ClearKey: { checked: false }, ModelSelect: { addEventListener() {} }
     },
     addEventListener() {},

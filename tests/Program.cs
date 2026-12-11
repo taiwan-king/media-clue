@@ -49,12 +49,6 @@ Check(SearchProvider.GetClue("opening theme for Orbit Signal", true) is not null
 Check(SearchProvider.GetClue("星際信號OP", true) is not null, "Recognize short OP clues without an AI prefix.");
 Check(SearchProvider.GetClue("Orbit ED?", true) is not null, "Recognize the ED suffix at a word boundary.");
 Check(SearchProvider.GetClue("BEBOP", true) is null, "Keep ordinary titles ending in letters OP local.");
-Check(PopupCommand.Parse("媒體線索設定") is { Code: null } && PopupCommand.Parse("Media Clue settings!") is { Code: null },
-    "Open the account control from native search, including a fresh search alias.");
-Check(PopupCommand.Parse("媒体线索提示 １２３４５６")?.Code == "123456" && PopupCommand.Parse("Media Clue popup 12345") is null,
-    "Require one complete confirmation code.");
-Check(SearchProvider.GetClue("Media Clue settings?", true) is null && SearchProvider.GetClue("Media Clue popup 1234?", true) is null,
-    "Never send preference entry or partial confirmation codes to the model.");
 using var songResponse = Response("completed", """
     {"candidates":[{"kind":"song","title":"Signal","artist":"Hoshino Test","artistAliases":["星野テスト"],"album":"Anime soundtrack"}]}
     """);
@@ -75,15 +69,12 @@ using var catalog = Response("completed", JsonSerializer.Serialize(new
     seriesNames = new[] { "Orbit Signal" },
     candidates = Enumerable.Range(1, 11).Select(i => new
     {
-        kind = "song", title = i == 11 ? "Broadcast <Live>" : $"Signal {i}", artist = "Hoshino Test",
+        kind = "song", title = $"Signal {i}", artist = "Hoshino Test",
         season = (i - 1) / 4 + 1, role = "ed", credit = "エンディングテーマ", sourceUrl = "https://example.org/ending"
     }).ToArray()
 }));
 var themes = AiClient.ParseResponse(catalog.RootElement, scope: ThemeRoles.Ending);
 Check(themes.Length == 11 && themes[10].Season == 3 && themes[0].SeriesNames?.Single() == "Orbit Signal", "Keep every verified theme and its season.");
-var notice = DeviceMessages.DescribeCandidates(themes.Select((theme, i) => new SongNotice(theme, i == 0)).ToArray(), "zh-Hant", true, web: true);
-Check(notice.Contains("已收錄") && notice.Contains("未配對") && notice.Contains("第 3 季") && notice.Contains("Broadcast") &&
-    notice.Contains("<br>") && !notice.Contains("<Live>"), "Display the full list and per-song status without markup from search results.");
 Check(SearchProvider.GetThemeRoles("無職轉生 ED?") == ThemeRoles.Ending &&
     SearchProvider.GetThemeRoles("無職轉生 OP 和 ED?") == ThemeRoles.Both, "Recognize and preserve the requested role.");
 (string Title, int Season)[] knownEndings =
@@ -99,33 +90,26 @@ var mixedRoles = knownEndings.Select(song => new Candidate("song", song.Title, [
     .Append(new Candidate("song", "Opening with wrong role label", [], null, "Test performer", null,
         Season: 1, Role: "ed", SourceUrl: "https://example.org/opening", Credit: "オープニングテーマ"))
     .ToArray();
-var audits = knownEndings.GroupBy(song => song.Season).Select(group => new
-{
-    season = group.Key, role = "ed", creditedCount = group.Count(), complete = true, sourceUrl = "https://example.org/ending"
-}).ToArray();
-using var mixed = Response("completed", JsonSerializer.Serialize(new { candidates = mixedRoles, coverage = audits }, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+using var mixed = Response("completed", JsonSerializer.Serialize(new { candidates = mixedRoles }, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
 var endings = AiClient.ParseResponse(mixed.RootElement, scope: ThemeRoles.Ending);
-Check(endings.Select(song => song.Title).SequenceEqual(knownEndings.Select(song => song.Title)) &&
-    endings.All(song => !song.CoverageIncomplete), "Keep ten ending themes across three seasons and exclude opening credits.");
-using var partial = Response("completed", JsonSerializer.Serialize(new { candidates = mixedRoles.Skip(1).ToArray(), coverage = audits }, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
-Check(AiClient.ParseResponse(partial.RootElement, scope: ThemeRoles.Ending).All(song => song.CoverageIncomplete),
-    "Flag audited season counts that do not match the returned list.");
+Check(endings.Select(song => song.Title).SequenceEqual(knownEndings.Select(song => song.Title)),
+    "Keep ten ending themes across three seasons and exclude opening credits.");
 using var inconsistent = Response("completed", """
     {"note":"search complete"}
     ```json
     {"candidates":[
-      {"kind":"song","title":"Numbered episode","artist":"Test singer","season":"Season 2","cour":"Part 1",
-       "episodes":12,"role":"op","credit":"OP","sourceUrl":"https://example.org/opening"},
-      {"kind":"song","title":"Listed episodes","artist":"Test singer","season":2,"episodes":[1,3,"5–7"],
+      {"kind":"song","title":"String season","artist":"Test singer","season":"Season 2","cour":"Part 1",
+       "role":"op","credit":"OP","sourceUrl":"https://example.org/opening"},
+      {"kind":"song","title":"Alternate performer spelling","artist":"Test singer","season":2,
        "artistAliases":"Test alias","role":"op","credit":"オープニングテーマ","sourceUrl":"https://example.org/opening"},
       {"kind":"song","title":[],"artist":"Unusable"}, false,
-    ],"coverage":[{"season":"Season 2","role":"op","complete":"true","creditedCount":"2 songs","sourceUrl":"https://example.org/opening"}]}
+    ]}
     ```
     {"note":"end"}
     """);
 var recovered = AiClient.ParseResponse(inconsistent.RootElement, scope: ThemeRoles.Opening);
-Check(recovered.Length == 2 && recovered[0].Season == 2 && recovered[0].Cour == 1 && recovered[0].Episodes == "12" &&
-    recovered[1].Episodes == "1, 3, 5–7" && recovered[1].PerformerNames.Contains("Test alias") && recovered.All(row => !row.CoverageIncomplete),
+Check(recovered.Length == 2 && recovered[0].Season == 2 && recovered[0].Cour == 1 &&
+    recovered[1].PerformerNames.Contains("Test alias"),
     "Read usable songs even with optional field variants, padding, invalid rows and a trailing comma.");
 static MemoryStream Events(params object[] events) => new(Encoding.UTF8.GetBytes(
     string.Concat(events.Select(value => "data: " + JsonSerializer.Serialize(value) + "\r\n\r\n"))));

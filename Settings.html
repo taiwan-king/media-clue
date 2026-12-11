@@ -32,7 +32,6 @@
         <input name="TimeoutSeconds" id="mcTimeout" type="number" is="emby-input" min="0" max="3600" placeholder="0">
       </div>
       <label class="emby-checkbox-label"><input name="AutoDetect" type="checkbox" is="emby-checkbox"><span data-i18n="autoDetect">Recognize clues automatically. To start a search explicitly, begin with AI and a space.</span></label>
-      <label class="emby-checkbox-label"><input name="ShowDeviceMessages" type="checkbox" is="emby-checkbox"><span data-i18n="deviceMessages">Allow account opt-in for search popups (off by default)</span></label>
       <div style="margin-top:1.5em">
         <button id="mcTest" type="button" is="emby-button" class="raised emby-button" data-i18n="test">Test web search</button>
         <button type="submit" is="emby-button" class="raised button-submit emby-button" data-i18n="save">Save</button>
@@ -61,7 +60,6 @@
         modelPlaceholder: "Enter a model ID manually",
         timeout: "Optional web search limit (seconds, 0 for unlimited)",
         autoDetect: "Recognize clues automatically. To start a search explicitly, begin with AI and a space.",
-        deviceMessages: "Allow account opt-in for search popups (off by default)",
         test: "Test web search",
         save: "Save",
         requestFailed: "Request failed. Check your Jellyfin administrator access and AI API settings.",
@@ -89,7 +87,6 @@
         modelPlaceholder: "可手動輸入模型 ID",
         timeout: "網搜時間上限（選填，0 表示不限）",
         autoDetect: "自動辨識問句，也可在開頭輸入 AI 加空格啟動",
-        deviceMessages: "允許帳號自行開啟搜尋彈窗（每個帳號預設關閉）",
         test: "測試網搜",
         save: "儲存",
         requestFailed: "無法完成要求。請確認 Jellyfin 管理員權限與 AI API 設定。",
@@ -117,7 +114,6 @@
         modelPlaceholder: "可手动输入模型 ID",
         timeout: "网页搜索时间上限（选填，0 表示不限）",
         autoDetect: "自动识别问句，也可在开头输入 AI 加空格启动",
-        deviceMessages: "允许账号自行开启搜索提示（每个账号默认关闭）",
         test: "测试网页搜索",
         save: "保存",
         requestFailed: "无法完成请求。请检查 Jellyfin 管理员权限和 AI API 设置。",
@@ -145,7 +141,7 @@
     localize();
     function settings() {
       return { ApiUrl: fields.ApiUrl.value.trim(), ApiKey: fields.ApiKey.value, Model: fields.Model.value.trim(),
-        Enabled: fields.Enabled.checked, AutoDetect: fields.AutoDetect.checked, ShowDeviceMessages: fields.ShowDeviceMessages.checked,
+        Enabled: fields.Enabled.checked, AutoDetect: fields.AutoDetect.checked,
         TimeoutSeconds: Number(fields.TimeoutSeconds.value), ClearKey: fields.ClearKey.checked };
     }
     async function request(path, data, responseJson) {
@@ -165,7 +161,7 @@
     async function load() {
       const value = await request('Settings', null, true);
       for (const key of ['ApiUrl', 'Model', 'TimeoutSeconds']) fields[key].value = value[key] ?? value[key[0].toLowerCase() + key.slice(1)];
-      for (const key of ['Enabled', 'AutoDetect', 'ShowDeviceMessages']) fields[key].checked = value[key] ?? value[key[0].toLowerCase() + key.slice(1)];
+      for (const key of ['Enabled', 'AutoDetect']) fields[key].checked = value[key] ?? value[key[0].toLowerCase() + key.slice(1)];
       fields.ApiKey.value = '';
       fields.ClearKey.checked = false;
       keyStatus.textContent = (value.HasKey ?? value.hasKey) ? t('savedKey') : t('missingKey');
