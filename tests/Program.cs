@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using MediaClue;
 
@@ -39,4 +40,31 @@ Check(AiClient.Endpoint("https://example.org/gateway/v1/", "models").AbsoluteUri
 Check(SearchProvider.GetClue("絕地救援", true) is null, "Keep normal title searches local.");
 Check(SearchProvider.GetClue("AI 太空人在火星種馬鈴薯", false) == "太空人在火星種馬鈴薯", "Honor explicit requests even with auto-detection off.");
 Check(SearchProvider.GetClue("有一部片在火星種馬鈴薯", true) is not null, "Detect a natural-language request.");
+static MemoryStream Events(params object[] events) => new(Encoding.UTF8.GetBytes(
+    string.Concat(events.Select(value => "data: " + JsonSerializer.Serialize(value) + "\r\n\r\n"))));
+
+var completedSignal = new { type = "response.web_search_call.completed", item_id = "ws_1" };
+var candidateMessage = new
+{
+    type = "response.output_item.done",
+    item = new { type = "message", content = new[] { new { type = "output_text", text = """{"candidates":[{"kind":"movie","title":"The Martian"}]}""" } } }
+};
+var finish = new { type = "response.completed", response = new { output = Array.Empty<object>() } };
+using (var streamingVerified = Events(completedSignal, candidateMessage, finish))
+{
+    var streamed = await AiClient.ParseEventStreamAsync(streamingVerified, CancellationToken.None);
+    Check(streamed.Single().Title == "The Martian", "Accept verified web events and messages omitted from the final envelope.");
+}
+foreach (var fixture in new[] { Events(candidateMessage, finish), Events(completedSignal, candidateMessage) })
+{
+    using (fixture)
+    {
+        try
+        {
+            _ = await AiClient.ParseEventStreamAsync(fixture, CancellationToken.None);
+            throw new InvalidOperationException("Incomplete or unverified streaming result was accepted.");
+        }
+        catch (MediaClueException) { }
+    }
+}
 Console.WriteLine("Media Clue smoke checks passed.");
