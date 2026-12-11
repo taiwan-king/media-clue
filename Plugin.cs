@@ -1,0 +1,123 @@
+using System.Text.Json.Serialization;
+using MediaBrowser.Common.Api;
+using MediaBrowser.Common.Configuration;
+using MediaBrowser.Common.Plugins;
+using MediaBrowser.Controller;
+using MediaBrowser.Controller.Plugins;
+using MediaBrowser.Model.Plugins;
+using MediaBrowser.Model.Serialization;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace MediaClue;
+
+public sealed class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
+{
+    public Plugin(IApplicationPaths paths, IXmlSerializer serializer) : base(paths, serializer)
+    {
+        Instance = this;
+    }
+
+    public static Plugin? Instance { get; private set; }
+    public override string Name => "Media Clue";
+    public override string Description => "Identify movies, series, and songs from web evidence and find them in your library.";
+    public override Guid Id => new("f5d0e88c-167d-4ce5-bbc9-d37be3ad22af");
+
+    public IEnumerable<PluginPageInfo> GetPages() =>
+        [new() { Name = "MediaClue", EmbeddedResourcePath = "MediaClue.Settings.html" }];
+}
+
+public sealed class PluginConfiguration : BasePluginConfiguration
+{
+    public string ApiUrl { get; set; } = "https://api.openai.com/v1";
+    [JsonIgnore]
+    public string ApiKey { get; set; } = string.Empty;
+    public string Model { get; set; } = string.Empty;
+    public bool Enabled { get; set; }
+    public bool AutoDetect { get; set; } = true;
+    public bool ShowDeviceMessages { get; set; } = true;
+    public int TimeoutSeconds { get; set; } = 12;
+    internal bool IsReady => Enabled && !string.IsNullOrWhiteSpace(ApiUrl) && !string.IsNullOrWhiteSpace(Model);
+}
+
+public sealed class Services : IPluginServiceRegistrator
+{
+    public void RegisterServices(IServiceCollection services, IServerApplicationHost host)
+    {
+        services.AddHttpContextAccessor();
+        services.AddSingleton<AiClient>();
+        services.AddSingleton<DeviceMessages>();
+    }
+}
+
+public sealed record SettingsRequest(string? ApiUrl, string? ApiKey, string? Model, bool Enabled,
+    bool AutoDetect, bool ShowDeviceMessages, int TimeoutSeconds, bool ClearKey = false);
+
+[ApiController]
+[Route("MediaClue")]
+[Authorize(Policy = Policies.RequiresElevation)]
+public sealed class SettingsController(AiClient web) : ControllerBase
+{
+    [HttpGet("Settings")]
+    public IActionResult Settings()
+    {
+        var config = Plugin.Instance!.Configuration;
+        return Ok(new { config.ApiUrl, HasKey = config.ApiKey.Length > 0, config.Model,
+            config.Enabled, config.AutoDetect, config.ShowDeviceMessages, config.TimeoutSeconds });
+    }
+
+    [HttpPost("Settings")]
+    public IActionResult Save(SettingsRequest request)
+    {
+        try
+        {
+            Plugin.Instance!.UpdateConfiguration(Read(request, request.Enabled));
+            return NoContent();
+        }
+        catch (MediaClueException ex)
+        {
+            return BadRequest(new { error = ex.Message });
+        }
+    }
+
+    [HttpPost("Models")]
+    public async Task<IActionResult> Models(SettingsRequest request, CancellationToken ct)
+    {
+        try { return Ok(new { models = await web.ModelsAsync(Read(request, false), ct) }); }
+        catch (MediaClueException ex) { return BadRequest(new { error = ex.Message }); }
+    }
+
+    [HttpPost("Test")]
+    public async Task<IActionResult> Test(SettingsRequest request, CancellationToken ct)
+    {
+        try
+        {
+            var result = await web.SearchAsync(Read(request, true),
+                "Identify the feature film in which a stranded astronaut grows potatoes on Mars.", ct);
+            if (result.Length == 0)
+            {
+                return BadRequest(new { error = "網搜已執行，模型沒有交出可用的作品辨認結果。" });
+            }
+            return Ok(new { title = result[0].Title });
+        }
+        catch (MediaClueException ex) { return BadRequest(new { error = ex.Message }); }
+    }
+
+    private static PluginConfiguration Read(SettingsRequest request, bool requireModel)
+    {
+        var current = Plugin.Instance!.Configuration;
+        var url = (request.ApiUrl ?? string.Empty).Trim();
+        var model = (request.Model ?? string.Empty).Trim();
+        _ = AiClient.Endpoint(url, "models");
+        if (requireModel && model.Length == 0) throw new MediaClueException("請先選擇或輸入模型 ID。");
+        var key = request.ClearKey ? string.Empty : string.IsNullOrWhiteSpace(request.ApiKey)
+            ? current.ApiKey : request.ApiKey.Trim();
+        return new PluginConfiguration
+        {
+            ApiUrl = url, ApiKey = key, Model = model, Enabled = request.Enabled,
+            AutoDetect = request.AutoDetect, ShowDeviceMessages = request.ShowDeviceMessages,
+            TimeoutSeconds = Math.Clamp(request.TimeoutSeconds, 3, 45)
+        };
+    }
+}
