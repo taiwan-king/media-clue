@@ -330,7 +330,7 @@ public sealed class DeviceMessages(IHttpContextAccessor context, ISessionManager
                 }
                 else
                 {
-                    if (pending?.Value != command.Code) return;
+                    if (pending is null || pending.Value != command.Code) return;
                     _settingsCodes.Remove(key);
                     preferences.SetEnabled(userId, pending.Enable);
                     text = audience.Language switch
