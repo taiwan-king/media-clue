@@ -32,7 +32,9 @@ Jellyfin 的網址和原本的 App 可繼續使用。AI API 需提供支援 `web
 
 ## 資料流向
 
-網搜服務收到的是使用者輸入的線索及辨認指令。館藏核對在 Jellyfin 內以目前登入帳號的權限完成。AI 金鑰由管理員在伺服器的插件設定儲存，設定頁只顯示是否已儲存。
+動漫 OP／ED 搜尋若辨認出作品名稱，會先在目前帳號可見的音樂館藏找相關專輯，最多將 16 首曲目的名稱、歌手與專輯名連同線索送給設定的 AI 服務。AI 使用公開來源核對片頭／片尾分類、原文與各地發行名稱，Jellyfin 再用登入者權限核對並顯示配對曲目。影集館內的搜尋只會顯示影集與集數。找主題曲時可選「使用全局搜尋重試」，或在音樂館內搜尋。
+
+AI 金鑰由管理員在伺服器的插件設定儲存，設定頁只顯示是否已儲存。
 
 ## 建置與發行
 
@@ -46,4 +48,4 @@ GitHub Actions 負責編譯、檢查與封裝。每次主分支更新會產生�
 
 The AI provider must offer a Responses API with the `web_search` tool. The settings page follows Jellyfin’s display language for English, Traditional Chinese, and Simplified Chinese. Other interface languages use English.
 
-The AI provider receives the search clue and identification instructions. Jellyfin checks matches on the server using the current user’s library permissions. The key is saved in the server’s plugin settings.
+For an OP or ED clue with a recognizable series title, Media Clue first finds related albums visible to the current user. It sends up to 16 track names, artist credits, and album names with the clue to the configured AI provider. The provider verifies theme roles and localized release names from public sources. Jellyfin checks the actual matches using the current user’s permissions. Search within a TV library returns series and episodes. Use **Retry with global search** or search within a music library to find songs. The key is saved in the server’s plugin settings.

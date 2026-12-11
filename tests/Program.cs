@@ -62,6 +62,22 @@ Check(SearchProvider.Matches(untagged, new Audio { Name = "01. Signal", Path = "
 Check(!SearchProvider.Matches(untagged, new Audio { Name = "01. Signal", Path = "/music/Other Series/01. Signal.flac" }), "Reject an untagged same-title track from another series.");
 Check(!SearchProvider.Matches(untagged, new Audio { Name = "01. Signal (Reprise)", Path = "/music/Orbit Signal/01. Signal (Reprise).flac" }), "Preserve the actual recording version.");
 Check(SearchProvider.IsThemeClue("星際信號的 ED2?"), "Recognize numbered opening and ending abbreviations.");
+Check(SearchProvider.GetSeriesHint("亂世千金ED?") == "亂世千金" &&
+    SearchProvider.GetSeriesHint("無職轉生第二季的片尾曲") == "無職轉生" &&
+    SearchProvider.GetSeriesHint("opening theme for Orbit Signal") == "Orbit Signal", "Extract the work from Chinese and English theme clues.");
+Check(SearchProvider.GetClue("Ed Sheeran", true) is null, "Keep ordinary artist names local.");
+const string fixtureAlbum = "亂世千金倪亞·利斯頓 轉生為嬌弱千金的弒神武人華麗無雙錄";
+var endingSong = new Candidate("song", "ときめきアン・ドゥ・トロワ♪", ["Tokimeki Un, Deux, Trois♪"], null, "魔法映像ひろめ隊", null,
+    ArtistAliases: ["Magic Vision Girls Party"], SeriesNames: ["亂世千金"], Role: "ed");
+Check(SearchProvider.Matches(endingSong, new Audio { Name = "Tokimeki Un, Deux, Trois♪", Artists = ["Magic Vision Girls Party · Nia Liston (CV: Honoka Inoue)"], Album = fixtureAlbum }),
+    "Match a verified localized title and composite cast credit.");
+Check(!SearchProvider.Matches(endingSong, new Audio { Name = "Tokimeki Un, Deux, Trois♪", Artists = ["Cover singer"], AlbumArtists = ["Magic Vision Girls Party"], Album = fixtureAlbum }),
+    "Reject an explicit cover even when its album credit matches.");
+var openingSong = new Candidate("song", "リスポーン!!", [], null, "前田佳織里", null, SeriesNames: ["亂世千金"], Role: "op");
+Check(SearchProvider.Matches(openingSong, new Audio { Name = "01. リスポーン!!", AlbumArtists = ["Magic Vision Girls Party"], Album = fixtureAlbum }),
+    "Find an untagged numbered recording under the identified work.");
+Check(!SearchProvider.Matches(openingSong, new Audio { Name = "01. リスポーン!!", Album = "An unrelated album" }),
+    "Reject an untagged recording for a different work.");
 Check(new PluginConfiguration().TimeoutSeconds == 0, "Default to no web search time limit.");
 Check(AiClient.SearchKey("Orbit   Signal ed?") == AiClient.SearchKey("orbit signal ED？"), "Reuse punctuation and case variants of the same query.");
 using var catalog = Response("completed", JsonSerializer.Serialize(new
