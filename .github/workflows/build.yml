@@ -55,7 +55,7 @@ jobs:
               'overview': 'AI web search for your library / 媒體線索：AI 網搜與館藏搜尋', 'owner': os.environ['GITHUB_REPOSITORY_OWNER'],
               'category': 'General', 'imageUrl': base + 'thumb.png', 'versions': [
                   {'version': version + '.0', 'targetAbi': abi, 'checksum': hashlib.md5(file.read_bytes()).hexdigest(),
-                   'changelog': 'Verify localized soundtrack titles and performer credits against related library tracks in one web search. / 使用一次網搜核對相關館藏的各語言曲名與歌手署名。',
+                   'changelog': 'Trace AI search, cached outcomes, candidate validation and library matches in the server log. / 伺服器日誌可追查 AI 網搜、快取、候選驗證與館藏命中。',
                    'sourceUrl': base + file.name,
                    'timestamp': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}]}]
           Path('dist/manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + chr(10), encoding='utf-8')
