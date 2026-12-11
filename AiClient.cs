@@ -61,24 +61,39 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime) : IDisposabl
         in one season/cour/role into a single entry. Put the series' short and full Japanese, traditional and simplified
         Chinese, romanized and English titles in seriesNames where verified. Do not limit the song list to three.
         """;
-    private readonly MemoryCache _cache = new(new MemoryCacheOptions { SizeLimit = 128 });
-    private readonly ConcurrentDictionary<(PluginConfiguration Config, Guid UserId, string Clue), Lazy<Task<Candidate[]>>> _pending = new();
+    private sealed record SearchOutcome(Candidate[]? Candidates, MediaClueException? Error);
+    private readonly MemoryCache _cache = new(new MemoryCacheOptions { SizeLimit = 512 });
+    private readonly ConcurrentDictionary<(PluginConfiguration Config, Guid UserId, string Key), Lazy<Task<SearchOutcome>>> _pending = new();
 
-    internal Task<Candidate[]> ResolveAsync(PluginConfiguration config, Guid userId, string clue, CancellationToken ct)
+    internal static string SearchKey(string clue) => string.Join(' ', clue.Normalize(NormalizationForm.FormKC).Trim()
+        .TrimEnd('?').Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).ToUpperInvariant();
+
+    internal async Task<Candidate[]> ResolveAsync(PluginConfiguration config, Guid userId, string clue, CancellationToken ct)
     {
-        var key = (config, userId, clue);
-        if (_cache.TryGetValue(key, out Candidate[]? cached) && cached is not null) return Task.FromResult(cached);
-        return _pending.GetOrAdd(key, requested => new Lazy<Task<Candidate[]>>(async () =>
+        var key = (config, userId, SearchKey(clue));
+        if (!_cache.TryGetValue<SearchOutcome>(key, out var outcome) || outcome is null)
         {
-            try
-            {
-                var matches = await SearchAsync(requested.Config, requested.Clue, hostLifetime.ApplicationStopping);
-                _cache.Set(requested, matches, new MemoryCacheEntryOptions { Size = 1,
-                    AbsoluteExpirationRelativeToNow = matches.Length == 0 ? TimeSpan.FromSeconds(30) : TimeSpan.FromMinutes(15) });
-                return matches;
-            }
-            finally { _pending.TryRemove(requested, out _); }
-        })).Value.WaitAsync(ct);
+            var pending = _pending.GetOrAdd(key, requested => new Lazy<Task<SearchOutcome>>(() => RunOnceAsync(requested, clue)));
+            outcome = await pending.Value.WaitAsync(ct);
+        }
+        if (outcome.Error is { } error) throw error;
+        return outcome.Candidates ?? [];
+    }
+
+    private async Task<SearchOutcome> RunOnceAsync((PluginConfiguration Config, Guid UserId, string Key) key, string clue)
+    {
+        try
+        {
+            // Another request can finish and populate the cache between this caller's lookup and GetOrAdd.
+            if (_cache.TryGetValue<SearchOutcome>(key, out var cached) && cached is not null) return cached;
+            SearchOutcome outcome;
+            try { outcome = new SearchOutcome(await SearchAsync(key.Config, clue, hostLifetime.ApplicationStopping), null); }
+            catch (MediaClueException ex) { outcome = new SearchOutcome(null, ex); }
+            // Jellyfin can reopen saved search URLs without user input. Retain both outcomes and failures.
+            _cache.Set(key, outcome, new MemoryCacheEntryOptions { Size = 1 });
+            return outcome;
+        }
+        finally { _pending.TryRemove(key, out _); }
     }
 
     public async Task<string[]> ModelsAsync(PluginConfiguration config, CancellationToken ct)
