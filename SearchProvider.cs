@@ -33,9 +33,11 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
         try
         {
             await Task.Delay(220, ct);
+            BaseItem? ReadVisible(Guid itemId) => library.GetItemById<BaseItem>(itemId, user);
+            var explicitSearch = HasAiPrefix(query.SearchTerm?.TrimStart() ?? string.Empty);
+            if (!explicitSearch && await HasExactTitleAsync(database, id, clue, ReadVisible, ct)) return [];
             var candidates = await ai.ResolveAsync(config, id, clue, ct);
             var kinds = EligibleKinds(query);
-            BaseItem? ReadVisible(Guid itemId) => library.GetItemById<BaseItem>(itemId, user);
             var matches = await LookupAsync(database, query, candidates, kinds, ReadVisible, ct);
             if (candidates.Length > 0 && (matches.Count == 0 || candidates.Length > 1) &&
                 config.ShowDeviceMessages && messages.CanNotify(id))
@@ -50,7 +52,7 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
                         missing.Add(candidate);
                 }
                 if (missing.Count > 0)
-                    await messages.NotifyAsync(id, clue, missing, HasAiPrefix(query.SearchTerm?.TrimStart() ?? string.Empty), ct);
+                    await messages.NotifyAsync(id, clue, missing, explicitSearch, ct);
             }
             return matches.Take(Math.Clamp(query.Limit ?? 12, 1, 30)).ToArray();
         }
@@ -92,6 +94,18 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
         if (titleAndSuffix.Length < 4 || char.IsAsciiLetterOrDigit(titleAndSuffix[^3])) return false;
         var suffix = titleAndSuffix.AsSpan(^2);
         return suffix.Equals("OP", StringComparison.OrdinalIgnoreCase) || suffix.Equals("ED", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static async Task<bool> HasExactTitleAsync(ISearchProvider database, Guid userId, string clue,
+        Func<Guid, BaseItem?> readVisible, CancellationToken ct)
+    {
+        // Some official titles contain question marks or common clue phrases. Only an explicit
+        // AI request overrides an exact title already visible to this user.
+        var hits = await database.SearchAsync(new SearchProviderQuery
+        {
+            SearchTerm = clue, UserId = userId, IncludeItemTypes = Supported, Limit = 12
+        }, ct);
+        return hits.Any(hit => readVisible(hit.ItemId) is { } item && (Same(clue, item.Name) || Same(clue, item.OriginalTitle)));
     }
 
     private static async Task<List<SearchResult>> LookupAsync(ISearchProvider database, SearchProviderQuery query,
