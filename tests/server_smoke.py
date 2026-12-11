@@ -71,7 +71,8 @@ class FakeSearch(BaseHTTPRequestHandler):
             return
         if content.get('input') == SONG_CLUE:
             candidate = {'kind': 'song', 'title': SONG_TITLE, 'artist': 'Hoshino Test',
-                         'artistAliases': ['星野テスト'], 'album': 'Anime soundtrack'}
+                         'artistAliases': ['星野テスト'], 'album': 'Anime soundtrack', 'season': 1, 'role': 'op',
+                         'credit': 'OP', 'sourceUrl': 'https://example.org/opening'}
         else:
             candidate = {'kind': 'movie', 'title': FIXTURE_TITLE, 'year': 2015}
         result = json.dumps({'candidates': [candidate]})

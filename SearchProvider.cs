@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using System.Text.RegularExpressions;
 using Jellyfin.Data.Enums;
@@ -13,12 +14,17 @@ using Microsoft.Extensions.Logging;
 
 namespace MediaClue;
 
+[Flags]
+internal enum ThemeRoles { None = 0, Opening = 1, Ending = 2, Both = Opening | Ending }
+
 public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibraryManager library,
     IUserManager users, DeviceMessages messages, ILogger<SearchProvider> logger) : IInternalSearchProvider
 {
     private static readonly BaseItemKind[] Supported = [BaseItemKind.Movie, BaseItemKind.Series, BaseItemKind.Audio];
     private static readonly string[] CluePhrases = ["哪部", "哪首", "哪一部", "哪一首", "哪齣", "有一部", "有首", "有一首", "劇情是", "歌詞有", "有部電影", "有一齣", "what movie", "what song", "which movie", "which song", "film where", "movie where", "song that", "的片頭曲", "的片尾曲", "的主題曲", "的插曲", "的片头曲", "的主题曲", "剧情是", "歌词有", "opening theme for", "opening theme of", "ending theme for", "ending theme of", "theme song for", "theme song from"];
-    private static readonly string[] ThemePhrases = ["片頭曲", "片尾曲", "主題曲", "片头曲", "片尾歌", "片头歌", "主题曲", "opening theme", "ending theme", "theme song", "オープニング", "エンディング"];
+    private static readonly string[] OpeningPhrases = ["片頭曲", "片头曲", "片頭歌", "片头歌", "opening theme", "opening song", "オープニング"];
+    private static readonly string[] EndingPhrases = ["片尾曲", "片尾歌", "ending theme", "ending song", "エンディング"];
+    private static readonly string[] ThemePhrases = ["主題曲", "主题曲", "theme song", "テーマソング"];
     private static readonly Regex ThemeAbbreviation = new(@"(?<![a-z0-9])(?:OP|ED)(?:[1-9][0-9]?)?(?![a-z0-9])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex TrackNumber = new(@"^\s*(?:[0-9]{1,3}[.、)_:–-]\s+|\[[0-9]{1,3}\]\s*)", RegexOptions.CultureInvariant);
     public string Name => "Media Clue";
@@ -49,9 +55,12 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
             await Task.Delay(220, ct);
             if (!explicitSearch && await HasExactTitleAsync(database, id, clue, ReadVisible, ct)) return [];
             var candidates = AddSeriesContext(await ai.ResolveAsync(config, id, clue, ct), clue, themes);
+            var matchStart = Stopwatch.GetTimestamp();
             var matches = await LookupAsync(database, query, candidates, EligibleKinds(query), ReadVisible, ct);
             if (audience is not null && (themes || candidates.Length > 1 || matches.Count == 0))
                 await NotifyResultsAsync(database, audience, candidates, themes, ReadVisible, ct);
+            if (themes) logger.LogInformation("Media Clue matched {Count} native items in {Milliseconds:F0} ms after web search.",
+                matches.Count, Stopwatch.GetElapsedTime(matchStart).TotalMilliseconds);
             var limit = themes ? Math.Max(1, query.Limit ?? int.MaxValue) : Math.Clamp(query.Limit ?? 12, 1, 30);
             return matches.Take(limit).ToArray();
         }
@@ -114,8 +123,28 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
     private static bool HasAiPrefix(string query) => query.StartsWith("AI ", StringComparison.OrdinalIgnoreCase) ||
         query.StartsWith("AI:", StringComparison.OrdinalIgnoreCase) || query.StartsWith("AI：", StringComparison.OrdinalIgnoreCase);
 
-    internal static bool IsThemeClue(string query) => query.Length >= 4 &&
-        (ThemeAbbreviation.IsMatch(query) || ThemePhrases.Any(phrase => query.Contains(phrase, StringComparison.OrdinalIgnoreCase)));
+    internal static bool IsThemeClue(string query) => GetThemeRoles(query) != ThemeRoles.None;
+
+    internal static ThemeRoles GetThemeRoles(string query)
+    {
+        if (query.Length < 4) return ThemeRoles.None;
+        var text = query.Normalize(NormalizationForm.FormKC);
+        var roles = ReadThemeCredits(text);
+        return roles != ThemeRoles.None ? roles : ContainsAny(text, ThemePhrases) ? ThemeRoles.Both : ThemeRoles.None;
+    }
+
+    internal static ThemeRoles ReadThemeCredits(string text)
+    {
+        var roles = ThemeRoles.None;
+        if (ContainsAny(text, OpeningPhrases)) roles |= ThemeRoles.Opening;
+        if (ContainsAny(text, EndingPhrases)) roles |= ThemeRoles.Ending;
+        foreach (Match abbreviation in ThemeAbbreviation.Matches(text))
+            roles |= abbreviation.Value.StartsWith("op", StringComparison.OrdinalIgnoreCase) ? ThemeRoles.Opening : ThemeRoles.Ending;
+        return roles;
+    }
+
+    private static bool ContainsAny(string query, string[] phrases) =>
+        phrases.Any(phrase => query.Contains(phrase, StringComparison.OrdinalIgnoreCase));
 
     private static async Task<bool> HasExactTitleAsync(ISearchProvider database, Guid userId, string clue,
         Func<Guid, BaseItem?> readVisible, CancellationToken ct)
@@ -275,6 +304,8 @@ public sealed class DeviceMessages(IHttpContextAccessor context, ISessionManager
         var lines = new List<string>();
         if (themes) lines.Add(Local("各季查證到的歌曲與館藏狀態", "各季已查证的歌曲和媒体库状态", "Verified songs by season and library status"));
         else lines.Add(Local("館藏未配對到這些網搜候選。", "媒体库未匹配到这些网页搜索候选。", "No library matches for these web search candidates."));
+        if (themes && rows.Any(row => row.Candidate.CoverageIncomplete))
+            lines.Add(Local("部分季別的曲目未核實齊全。", "部分季别的曲目尚未核实齐全。", "Some seasons may have themes that could not be verified."));
         foreach (var row in rows.OrderBy(row => row.Candidate.Season ?? int.MaxValue).ThenBy(row => row.Candidate.Cour ?? 0))
         {
             var candidate = row.Candidate;
