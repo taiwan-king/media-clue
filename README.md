@@ -6,9 +6,13 @@
 
 ## 安裝
 
-1. 公開發行版上架後，將穩定的 [插件清單](https://github.com/taiwan-king/media-clue/releases/latest/download/manifest.json) 加到 Jellyfin 的「管理後台 → 插件 → 儲存庫」。
-2. 從目錄安裝 **Media Clue**，依提示重啟，然後開啟插件設定。
-3. 填入 AI API 的基礎網址及金鑰。按「載入模型」後選擇模型，也可以手動輸入模型 ID。按「測試網搜」確認模型能呼叫網搜工具，再勾選啟用並儲存。
+複製下面的網址，貼到 Jellyfin **控制台 → 擴充功能 → 管理倉庫 → 新增儲存庫**。名稱可填 **Media Clue**。
+
+```text
+https://github.com/taiwan-king/media-clue/releases/latest/download/manifest.json
+```
+
+回到「擴充功能 → 可用的」，搜尋 **Media Clue**、點安裝，依提示重啟 Jellyfin。開啟插件設定後，填入 AI API URL 和金鑰，選擇模型，按「測試網搜」。成功後啟用並儲存。
 
 Jellyfin 的網址和原本的 App 可繼續使用。插件執行所需的 AI API 提供模型清單及支援網搜工具的 Responses 介面。管理員可從插件頁停用或解除安裝，依提示重啟。
 
