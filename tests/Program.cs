@@ -46,6 +46,9 @@ Check(SearchProvider.GetClue(openingClue, true) == openingClue, "Recognize an op
 Check(SearchProvider.GetClue(openingClue, false) is null, "Honor disabled automatic detection.");
 Check(SearchProvider.GetClue("星际信号的片头曲", true) is not null, "Recognize a Simplified Chinese theme clue.");
 Check(SearchProvider.GetClue("opening theme for Orbit Signal", true) is not null, "Recognize an English theme clue.");
+Check(SearchProvider.GetClue("星際信號OP", true) is not null, "Recognize short OP clues without an AI prefix.");
+Check(SearchProvider.GetClue("Orbit ED?", true) is not null, "Recognize the ED suffix at a word boundary.");
+Check(SearchProvider.GetClue("BEBOP", true) is null, "Keep ordinary titles ending in letters OP local.");
 using var songResponse = Response("completed", """
     {"candidates":[{"kind":"song","title":"Signal","artist":"Hoshino Test","artistAliases":["星野テスト"],"album":"Anime soundtrack"}]}
     """);
@@ -54,6 +57,8 @@ Check(SearchProvider.Matches(song, new Audio { Name = "Signal", Artists = ["星�
     "Match the original performer when the song is on a different release.");
 Check(!SearchProvider.Matches(song, new Audio { Name = "Signal", Artists = ["Cover artist"], AlbumArtists = ["星野テスト"] }),
     "Do not accept a same-title cover credited to a different performer.");
+var notice = DeviceMessages.DescribeCandidates([song, song, new Candidate("song", "Broadcast <Live>", [], null, "Other performer", null)]);
+Check(notice == "「Signal」 — Hoshino Test / 「Broadcast ‹Live›」 — Other performer", "Show distinct plain-text titles and performers in one message.");
 static MemoryStream Events(params object[] events) => new(Encoding.UTF8.GetBytes(
     string.Concat(events.Select(value => "data: " + JsonSerializer.Serialize(value) + "\r\n\r\n"))));
 
