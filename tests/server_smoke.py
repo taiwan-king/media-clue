@@ -2,6 +2,7 @@ import json
 import os
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
@@ -12,6 +13,11 @@ SERVER = os.environ.get('MEDIA_CLUE_TEST_SERVER', 'http://127.0.0.1:8096')
 FIXTURE_TITLE = 'Media Clue Orbit Fixture?'
 SONG_TITLE = 'Media Clue Signal Fixture'
 SONG_CLUE = '星際信號的片頭曲'
+ALBUM_TITLE = '亂世千金倪亞·利斯頓 轉生為嬌弱千金的弒神武人華麗無雙錄'
+ENDING_TITLE = 'Tokimeki Un, Deux, Trois♪'
+OPENING_PATH = f'/music/{ALBUM_TITLE}/opening.mp3'
+ENDING_PATH = f'/music/{ALBUM_TITLE}/ending.mp3'
+COVER_PATH = '/music/ending-cover.mp3'
 MOCK_KEY = 'media-clue-fictional-test-key'
 AUTH = {'Authorization': 'MediaBrowser Client="Media Clue CI", Device="Hosted test", DeviceId="media-clue-ci", Version="0.1"'}
 
@@ -65,17 +71,33 @@ class FakeSearch(BaseHTTPRequestHandler):
         if self.path != '/v1/responses' or self.headers.get('Authorization') != 'Bearer ' + MOCK_KEY or content.get('model') != 'mock-web-model' or content.get('tools') != [{'type': 'web_search'}] or content.get('tool_choice') != 'required' or content.get('stream') is not True:
             self.reply({'error': 'Unexpected web search request'}, 400)
             return
-        self.received_clues.append(content.get('input'))
-        if content.get('input') == 'simulate unavailable AI':
+        raw = content['input']
+        payload = json.loads(raw) if raw.startswith('{') else {'question': raw}
+        clue = payload['question']
+        self.received_clues.append(clue)
+        if clue == 'simulate unavailable AI':
             self.reply({'error': 'Fixture unavailable'}, 503)
             return
-        if content.get('input') == SONG_CLUE:
-            candidate = {'kind': 'song', 'title': SONG_TITLE, 'artist': 'Hoshino Test',
-                         'artistAliases': ['星野テスト'], 'album': 'Anime soundtrack', 'season': 'Season 1', 'role': 'op',
-                         'credit': 'OP', 'sourceUrl': 'https://example.org/opening'}
+        if clue == SONG_CLUE:
+            candidates = [{'kind': 'song', 'title': SONG_TITLE, 'artist': 'Hoshino Test',
+                           'artistAliases': ['星野テスト'], 'album': 'Anime soundtrack', 'season': 'Season 1', 'role': 'op',
+                           'credit': 'OP', 'sourceUrl': 'https://example.org/opening'}]
+        elif clue.rstrip('?？') in ('亂世千金ED', '亂世千金OP'):
+            hints = payload.get('libraryCandidates', [])
+            assert all(set(hint) == {'title', 'artists', 'album'} and hint['album'] == ALBUM_TITLE for hint in hints), hints
+            assert not any('Cover singer' in hint['artists'] for hint in hints), hints
+            ending = {'kind': 'song', 'title': 'ときめきアン・ドゥ・トロワ♪', 'artist': '魔法映像ひろめ隊',
+                      'season': 1, 'role': 'ed', 'credit': 'ED', 'sourceUrl': 'https://example.org/ending'}
+            if {hint['title'] for hint in hints} == {ENDING_TITLE, '01. リスポーン!!'}:
+                ending.update(aliases=[ENDING_TITLE], artistAliases=['Magic Vision Girls Party'])
+            opening = {'kind': 'song', 'title': 'リスポーン!!', 'artist': '前田佳織里',
+                       'season': 1, 'role': 'op', 'credit': 'OP', 'sourceUrl': 'https://example.org/opening'}
+            candidates = [ending, opening]
+            if clue.rstrip('?？').endswith('ED'):
+                candidates.append({**opening, 'role': 'ed'})
         else:
-            candidate = {'kind': 'movie', 'title': FIXTURE_TITLE, 'year': 2015}
-        result = json.dumps({'candidates': [candidate]})
+            candidates = [{'kind': 'movie', 'title': FIXTURE_TITLE, 'year': 2015}]
+        result = json.dumps({'candidates': candidates})
         message = {'type': 'message', 'content': [{'type': 'output_text', 'text': result}]}
         events = [
             {'type': 'response.web_search_call.completed', 'item_id': 'ws-fixture'},
@@ -135,13 +157,18 @@ def main():
             songs = {**base, 'includeItemTypes': 'Audio', 'fields': 'Path'}
             tracks = request('/Items?' + urlencode({**songs, 'searchTerm': SONG_TITLE}), headers=headers)
             paths = {field(track, 'Path'): field(track, 'Id') for track in field(tracks, 'Items') or []}
-            if known is not None and '/music/original.mp3' in paths and '/music/cover.mp3' in paths:
+            theme_paths = {}
+            for term in (ENDING_TITLE, 'リスポーン'):
+                result = request('/Items?' + urlencode({**songs, 'searchTerm': term}), headers=headers)
+                theme_paths.update({field(track, 'Path'): field(track, 'Id') for track in field(result, 'Items') or []})
+            if (known is not None and {'/music/original.mp3', '/music/cover.mp3'} <= paths.keys()
+                    and {OPENING_PATH, ENDING_PATH, COVER_PATH} <= theme_paths.keys()):
                 break
             time.sleep(2)
         else:
             visible = request('/Items?' + urlencode(base), headers=headers)
             titles = [field(item, 'Name') for item in field(visible, 'Items') or []]
-            raise RuntimeError(f'The fixtures did not appear in normal library search. Movies: {titles}; music: {list(paths)}')
+            raise RuntimeError(f'The fixtures did not appear in normal library search. Movies: {titles}; music: {list(paths)}; themes: {list(theme_paths)}')
         direct = request('/Items?' + urlencode({**base, 'searchTerm': FIXTURE_TITLE}), headers=headers)
         assert any(field(item, 'Id') == field(known, 'Id') for item in field(direct, 'Items')), direct
         assert FIXTURE_TITLE not in FakeSearch.received_clues, 'An exact library title was sent to AI.'
@@ -152,6 +179,26 @@ def main():
         again = request('/Items?' + urlencode({**songs, 'searchTerm': 'AI ' + SONG_CLUE + '?'}), headers=headers)
         assert {field(item, 'Id') for item in field(again, 'Items')} == {paths['/music/original.mp3']}, again
         assert FakeSearch.received_clues.count(SONG_CLUE) == 1 and SONG_CLUE + '?' not in FakeSearch.received_clues, FakeSearch.received_clues
+        views = request('/UserViews?' + urlencode({'userId': user_id}), headers=headers)
+        view_ids = {field(item, 'Name'): field(item, 'Id') for item in field(views, 'Items')}
+
+        def find_items(filters, term):
+            result = request('/Items?' + urlencode({**base, **filters, 'searchTerm': term}), headers=headers)
+            return {field(item, 'Id') for item in field(result, 'Items')}
+
+        before = len(FakeSearch.received_clues)
+        assert not find_items({'includeItemTypes': 'Series,Episode', 'parentId': view_ids['CI Films']}, '亂世千金ED?')
+        assert len(FakeSearch.received_clues) == before, FakeSearch.received_clues
+        broad = {'includeItemTypes': 'Movie,Series,Episode,Playlist,MusicAlbum,Audio'}
+        music_only = {'includeItemTypes': 'Audio', 'parentId': view_ids['CI Music']}
+        with ThreadPoolExecutor() as workers:
+            global_search = workers.submit(find_items, broad, '亂世千金ED?')
+            music_search = workers.submit(find_items, music_only, 'AI 亂世千金ED？')
+            expected = {theme_paths[ENDING_PATH]}
+            assert global_search.result() == music_search.result() == expected
+        assert len(FakeSearch.received_clues) == before + 1, FakeSearch.received_clues
+        assert find_items(broad, '亂世千金OP?') == {theme_paths[OPENING_PATH]}
+        assert len(FakeSearch.received_clues) == before + 2, FakeSearch.received_clues
         try:
             request('/MediaClue/Models', {**config, 'apiUrl': 'invalid'}, headers)
         except RuntimeError as exc:
