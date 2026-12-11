@@ -10,12 +10,11 @@ using MediaBrowser.Model.Session;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Hosting;
 
 namespace MediaClue;
 
 public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibraryManager library,
-    IUserManager users, DeviceMessages messages, IHostApplicationLifetime lifetime, ILogger<SearchProvider> logger) : IInternalSearchProvider
+    IUserManager users, DeviceMessages messages, ILogger<SearchProvider> logger) : IInternalSearchProvider
 {
     private static readonly BaseItemKind[] Supported = [BaseItemKind.Movie, BaseItemKind.Series, BaseItemKind.Audio];
     private static readonly string[] CluePhrases = ["哪部", "哪首", "哪一部", "哪一首", "哪齣", "有一部", "有首", "有一首", "劇情是", "歌詞有", "有部電影", "有一齣", "what movie", "what song", "which movie", "which song", "film where", "movie where", "song that", "的片頭曲", "的片尾曲", "的主題曲", "的插曲", "的片头曲", "的主题曲", "剧情是", "歌词有", "opening theme for", "opening theme of", "ending theme for", "ending theme of", "theme song for", "theme song from"];
@@ -44,26 +43,19 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
         var explicitSearch = HasAiPrefix(query.SearchTerm?.TrimStart() ?? string.Empty);
         var themes = IsThemeClue(clue);
         var audience = config.ShowDeviceMessages ? messages.Capture(id, clue) : null;
-        Task<Candidate[]>? resolution = null;
         BaseItem? ReadVisible(Guid itemId) => library.GetItemById<BaseItem>(itemId, user);
         try
         {
             await Task.Delay(220, ct);
             if (!explicitSearch && await HasExactTitleAsync(database, id, clue, ReadVisible, ct)) return [];
-            resolution = ai.ResolveAsync(config, id, clue, CancellationToken.None);
-            var candidates = AddSeriesContext(await resolution.WaitAsync(ct), clue, themes);
+            var candidates = AddSeriesContext(await ai.ResolveAsync(config, id, clue, ct), clue, themes);
             var matches = await LookupAsync(database, query, candidates, EligibleKinds(query), ReadVisible, ct);
             if (audience is not null && (themes || candidates.Length > 1 || matches.Count == 0))
                 await NotifyResultsAsync(database, audience, candidates, themes, ReadVisible, ct);
             var limit = themes ? Math.Max(1, query.Limit ?? int.MaxValue) : Math.Clamp(query.Limit ?? 12, 1, 30);
             return matches.Take(limit).ToArray();
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            if (themes && audience is not null && resolution is not null)
-                _ = NotifyWhenReadyAsync(resolution, database, audience, config, ReadVisible);
-            return [];
-        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { return []; }
         catch (MediaClueException ex)
         {
             logger.LogDebug("Media Clue skipped web search results: {Reason}", ex.Message);
@@ -75,24 +67,6 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
             logger.LogWarning("Media Clue search failed ({Type}); using regular Jellyfin search.", ex.GetType().Name);
             return [];
         }
-    }
-
-    private async Task NotifyWhenReadyAsync(Task<Candidate[]> resolution, ISearchProvider database,
-        SearchAudience audience, PluginConfiguration config, Func<Guid, BaseItem?> readVisible)
-    {
-        var ct = lifetime.ApplicationStopping;
-        try
-        {
-            var candidates = AddSeriesContext(await resolution.WaitAsync(ct), audience.Clue, true);
-            if (ReferenceEquals(config, Plugin.Instance?.Configuration) && messages.IsCurrent(audience))
-                await NotifyResultsAsync(database, audience, candidates, true, readVisible, ct);
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
-        catch (MediaClueException ex)
-        {
-            if (ReferenceEquals(config, Plugin.Instance?.Configuration)) await messages.FailedAsync(audience, ex, ct);
-        }
-        catch (Exception ex) { logger.LogDebug("Could not finish Media Clue notification ({Type}).", ex.GetType().Name); }
     }
 
     private async Task NotifyResultsAsync(ISearchProvider database, SearchAudience audience, Candidate[] candidates,
@@ -117,7 +91,7 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
         var title = clue[..parts[0].Index].Trim();
         return title.Length is < 2 or > 120 ? candidates : candidates.Select(candidate => candidate with
         {
-            SeriesNames = [.. candidate.SeriesNames ?? [], title]
+            SeriesNames = [.. (candidate.SeriesNames ?? []), title]
         }).ToArray();
     }
 
@@ -269,11 +243,11 @@ public sealed class DeviceMessages(IHttpContextAccessor context, ISessionManager
     private async Task SendAsync(SearchAudience audience, string text, bool failure, CancellationToken ct)
     {
         if (ct.IsCancellationRequested || !IsCurrent(audience)) return;
-        var key = (audience.SessionId, audience.Clue, failure);
+        var key = (audience.SessionId, AiClient.SearchKey(audience.Clue), failure);
         lock (_gate)
         {
             if (_recent.TryGetValue(key, out _)) return;
-            _recent.Set(key, true, new MemoryCacheEntryOptions { Size = 1, AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(5) });
+            _recent.Set(key, true, new MemoryCacheEntryOptions { Size = 1 });
         }
         var header = audience.Language switch { "zh-Hant" => "媒體線索", "zh-Hans" => "媒体线索", _ => "Media Clue" };
         try
@@ -316,7 +290,9 @@ public sealed class DeviceMessages(IHttpContextAccessor context, ISessionManager
             var status = row.InLibrary ? Local("已收錄", "已收录", "In library") : Local("未配對", "未匹配", "Unmatched");
             lines.Add($"{season}{role}{episodes} · [{status}] {name}");
         }
-        return web ? string.Join("<br>", lines.Select(line => System.Net.WebUtility.HtmlEncode(line))) : string.Join(" • ", lines);
+        if (!web) return string.Join(" • ", lines);
+        var body = string.Join("<br>", lines.Select(line => System.Net.WebUtility.HtmlEncode(line)));
+        return $"<div style=\"max-height:50vh;overflow-y:auto;text-align:start;overflow-wrap:anywhere\">{body}</div>";
     }
 
     public void Dispose()
