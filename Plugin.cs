@@ -37,6 +37,9 @@ public sealed class PluginConfiguration : BasePluginConfiguration
     public bool Enabled { get; set; }
     public bool AutoDetect { get; set; } = true;
     public int TimeoutSeconds { get; set; }
+    public bool ParallelWebSearch { get; set; }
+    public string ReasoningEffort { get; set; } = string.Empty;
+    public string SearchContextSize { get; set; } = string.Empty;
     internal bool IsReady => Enabled && !string.IsNullOrWhiteSpace(ApiUrl) && !string.IsNullOrWhiteSpace(Model);
 }
 
@@ -49,7 +52,8 @@ public sealed class Services : IPluginServiceRegistrator
 }
 
 public sealed record SettingsRequest(string? ApiUrl, string? ApiKey, string? Model, bool Enabled,
-    bool AutoDetect, int TimeoutSeconds, bool ClearKey = false);
+    bool AutoDetect, int TimeoutSeconds, bool ClearKey = false, bool ParallelWebSearch = false, string? ReasoningEffort = null,
+        string? SearchContextSize = null);
 
 [ApiController]
 [Route("MediaClue")]
@@ -61,7 +65,8 @@ public sealed class SettingsController(AiClient web) : ControllerBase
     {
         var config = Plugin.Instance!.Configuration;
         return Ok(new { config.ApiUrl, HasKey = config.ApiKey.Length > 0, config.Model,
-            config.Enabled, config.AutoDetect, config.TimeoutSeconds });
+            config.Enabled, config.AutoDetect, config.TimeoutSeconds, config.ParallelWebSearch, config.ReasoningEffort,
+                config.SearchContextSize });
     }
 
     [HttpPost("Settings")]
@@ -106,8 +111,18 @@ public sealed class SettingsController(AiClient web) : ControllerBase
         catch (MediaClueException ex) { return Failed(ex); }
     }
 
+    // The last clues sent to AI, newest first, for troubleshooting from the settings page.
+    [HttpGet("Recent")]
+    public IActionResult Recent() => Ok(web.RecentClues());
+
     private BadRequestObjectResult Failed(MediaClueException ex) =>
         BadRequest(new { error = ex.Message, errorEn = ex.EnglishMessage, errorHans = ex.SimplifiedMessage });
+
+    private static string Pick(string? value, string[] allowed)
+    {
+        var choice = (value ?? string.Empty).Trim().ToLowerInvariant();
+        return allowed.Contains(choice) ? choice : string.Empty;
+    }
 
     private static PluginConfiguration Read(SettingsRequest request, bool requireModel)
     {
@@ -121,7 +136,8 @@ public sealed class SettingsController(AiClient web) : ControllerBase
         return new PluginConfiguration
         {
             ApiUrl = url, ApiKey = key, Model = model, Enabled = request.Enabled,
-            AutoDetect = request.AutoDetect,
+            AutoDetect = request.AutoDetect, ParallelWebSearch = request.ParallelWebSearch,
+                ReasoningEffort = Pick(request.ReasoningEffort, AiClient.Efforts), SearchContextSize = Pick(request.SearchContextSize, AiClient.ContextSizes),
             TimeoutSeconds = request.TimeoutSeconds <= 0 ? 0 : Math.Clamp(request.TimeoutSeconds, 3, 3600)
         };
     }
