@@ -1,41 +1,41 @@
 <!doctype html>
-<html lang="zh-Hant">
-<head><meta charset="utf-8"><title>媒體線索 · Media Clue</title></head>
+<html lang="en">
+<head><meta charset="utf-8"><title>Media Clue</title></head>
 <body>
 <div id="MediaCluePage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-select,emby-checkbox">
   <div data-role="content"><div class="content-primary">
-    <h1>媒體線索</h1>
-    <p>從自然語句上網辨認電影、影集與歌曲，並放進目前帳號的原生館藏搜尋結果。</p>
+    <h1 data-i18n="title">Media Clue</h1>
+    <p data-i18n="description">Describe a movie, series, or song. Media Clue searches the web and finds matching items in your Jellyfin library.</p>
     <form id="MediaClueForm">
-      <label class="emby-checkbox-label"><input name="Enabled" type="checkbox" is="emby-checkbox"><span>啟用 AI 網搜</span></label>
+      <label class="emby-checkbox-label"><input name="Enabled" type="checkbox" is="emby-checkbox"><span data-i18n="enabled">Enable AI web search</span></label>
       <div class="inputContainer">
         <label for="mcApiUrl">AI API URL</label>
         <input name="ApiUrl" id="mcApiUrl" type="url" is="emby-input" required placeholder="https://api.openai.com/v1">
       </div>
       <div class="inputContainer">
-        <label for="mcApiKey">AI API Key</label>
+        <label for="mcApiKey" data-i18n="apiKey">AI API key</label>
         <input name="ApiKey" id="mcApiKey" type="password" is="emby-input" autocomplete="new-password">
         <div id="mcKeyStatus" class="fieldDescription"></div>
-        <label class="emby-checkbox-label"><input name="ClearKey" type="checkbox" is="emby-checkbox"><span>清除已儲存的金鑰</span></label>
+        <label class="emby-checkbox-label"><input name="ClearKey" type="checkbox" is="emby-checkbox"><span data-i18n="clearKey">Clear the saved key</span></label>
       </div>
       <div class="selectContainer">
-        <label for="mcModelSelect">可選模型</label>
-        <select name="ModelSelect" id="mcModelSelect" is="emby-select"><option value="">請先載入模型</option></select>
-        <button id="mcModels" type="button" is="emby-button" class="raised emby-button">載入模型</button>
+        <label for="mcModelSelect" data-i18n="availableModels">Available models</label>
+        <select name="ModelSelect" id="mcModelSelect" is="emby-select"><option value="" data-i18n="loadFirst">Load models first</option></select>
+        <button id="mcModels" type="button" is="emby-button" class="raised emby-button" data-i18n="loadModels">Load models</button>
       </div>
       <div class="inputContainer">
-        <label for="mcModel">模型 ID</label>
-        <input name="Model" id="mcModel" type="text" is="emby-input" maxlength="200" placeholder="可手動輸入">
+        <label for="mcModel" data-i18n="modelId">Model ID</label>
+        <input name="Model" id="mcModel" type="text" is="emby-input" maxlength="200" placeholder="Enter a model ID manually">
       </div>
       <div class="inputContainer">
-        <label for="mcTimeout">網搜等待時間（秒）</label>
+        <label for="mcTimeout" data-i18n="timeout">Web search timeout (seconds)</label>
         <input name="TimeoutSeconds" id="mcTimeout" type="number" is="emby-input" min="3" max="45" required>
       </div>
-      <label class="emby-checkbox-label"><input name="AutoDetect" type="checkbox" is="emby-checkbox"><span>自動辨識問句，也可用 AI 加空格明確啟動</span></label>
-      <label class="emby-checkbox-label"><input name="ShowDeviceMessages" type="checkbox" is="emby-checkbox"><span>在支援訊息的裝置提示辨認成功但館藏查無</span></label>
+      <label class="emby-checkbox-label"><input name="AutoDetect" type="checkbox" is="emby-checkbox"><span data-i18n="autoDetect">Recognize clues automatically. To start a search explicitly, begin with AI and a space.</span></label>
+      <label class="emby-checkbox-label"><input name="ShowDeviceMessages" type="checkbox" is="emby-checkbox"><span data-i18n="deviceMessages">Notify supported devices when an identified item is missing from the library</span></label>
       <div style="margin-top:1.5em">
-        <button id="mcTest" type="button" is="emby-button" class="raised emby-button">測試網搜</button>
-        <button type="submit" is="emby-button" class="raised button-submit emby-button">儲存</button>
+        <button id="mcTest" type="button" is="emby-button" class="raised emby-button" data-i18n="test">Test web search</button>
+        <button type="submit" is="emby-button" class="raised button-submit emby-button" data-i18n="save">Save</button>
       </div>
       <p id="mcStatus" role="status" aria-live="polite"></p>
     </form>
@@ -47,6 +47,102 @@
     const fields = form.elements;
     const status = page.querySelector('#mcStatus');
     const keyStatus = page.querySelector('#mcKeyStatus');
+    const copy = {
+      "en": {
+        title: "Media Clue",
+        description: "Describe a movie, series, or song. Media Clue searches the web and finds matching items in your Jellyfin library.",
+        enabled: "Enable AI web search",
+        apiKey: "AI API key",
+        clearKey: "Clear the saved key",
+        availableModels: "Available models",
+        loadFirst: "Load models first",
+        loadModels: "Load models",
+        modelId: "Model ID",
+        modelPlaceholder: "Enter a model ID manually",
+        timeout: "Web search timeout (seconds)",
+        autoDetect: "Recognize clues automatically. To start a search explicitly, begin with AI and a space.",
+        deviceMessages: "Notify supported devices when an identified item is missing from the library",
+        test: "Test web search",
+        save: "Save",
+        requestFailed: "Request failed. Check your Jellyfin administrator access and AI API settings.",
+        savedKey: "API key saved. Leave this field blank to keep it.",
+        missingKey: "No API key saved.",
+        loadingModels: "Loading models…",
+        chooseModel: "Choose a model",
+        modelsReady: "Models loaded ({count}). Choose one to test web search.",
+        noModels: "No models were listed. Enter a model ID manually.",
+        testing: "Checking whether the model can search the web…",
+        testSucceeded: "Web search succeeded. Identified “{title}”.",
+        saving: "Saving settings…",
+        saved: "Settings saved."
+      },
+      "zh-Hant": {
+        title: "媒體線索",
+        description: "描述電影、影集或歌曲，媒體線索會上網辨認，再從 Jellyfin 館藏找出符合項目。",
+        enabled: "啟用 AI 網搜",
+        apiKey: "AI API 金鑰",
+        clearKey: "清除已儲存的金鑰",
+        availableModels: "可選模型",
+        loadFirst: "請先載入模型",
+        loadModels: "載入模型",
+        modelId: "模型 ID",
+        modelPlaceholder: "可手動輸入模型 ID",
+        timeout: "網搜等待時間（秒）",
+        autoDetect: "自動辨識問句，也可在開頭輸入 AI 加空格啟動",
+        deviceMessages: "在支援訊息的裝置提示辨認成功但館藏查無",
+        test: "測試網搜",
+        save: "儲存",
+        requestFailed: "無法完成要求。請確認 Jellyfin 管理員權限與 AI API 設定。",
+        savedKey: "金鑰已儲存。留空沿用原金鑰。",
+        missingKey: "尚未儲存金鑰。",
+        loadingModels: "載入模型清單…",
+        chooseModel: "選擇模型",
+        modelsReady: "已載入 {count} 個模型。選擇後可測試網搜。",
+        noModels: "沒有可列出的模型，可手動輸入模型 ID。",
+        testing: "正在測試模型是否能上網搜尋…",
+        testSucceeded: "網搜成功，辨認結果為《{title}》。",
+        saving: "儲存設定中…",
+        saved: "已儲存設定。"
+      },
+      "zh-Hans": {
+        title: "媒体线索",
+        description: "描述电影、剧集或歌曲，媒体线索会搜索网页，再从 Jellyfin 媒体库中查找匹配项目。",
+        enabled: "启用 AI 网页搜索",
+        apiKey: "AI API 密钥",
+        clearKey: "清除已保存的密钥",
+        availableModels: "可用模型",
+        loadFirst: "请先加载模型",
+        loadModels: "加载模型",
+        modelId: "模型 ID",
+        modelPlaceholder: "可手动输入模型 ID",
+        timeout: "网页搜索等待时间（秒）",
+        autoDetect: "自动识别问句，也可在开头输入 AI 加空格启动",
+        deviceMessages: "在支持消息的设备上提示已识别但媒体库中未找到",
+        test: "测试网页搜索",
+        save: "保存",
+        requestFailed: "无法完成请求。请检查 Jellyfin 管理员权限和 AI API 设置。",
+        savedKey: "密钥已保存。留空以继续使用现有密钥。",
+        missingKey: "尚未保存密钥。",
+        loadingModels: "正在加载模型列表…",
+        chooseModel: "选择模型",
+        modelsReady: "已加载 {count} 个模型。选择后可测试网页搜索。",
+        noModels: "没有可列出的模型，可手动输入模型 ID。",
+        testing: "正在测试模型是否能搜索网页…",
+        testSucceeded: "网页搜索成功，识别结果为《{title}》。",
+        saving: "正在保存设置…",
+        saved: "设置已保存。"
+      }
+    };
+    let language;
+    function t(key) { return copy[language][key]; }
+    function localize() {
+      const culture = document.documentElement.lang || navigator.language || 'en';
+      language = /^zh-(Hans(?:-|$)|CN$|SG$)/i.test(culture) ? 'zh-Hans' : /^zh(?:-|$)/i.test(culture) ? 'zh-Hant' : 'en';
+      page.lang = language;
+      page.querySelectorAll('[data-i18n]').forEach(element => { element.textContent = t(element.dataset.i18n); });
+      fields.Model.placeholder = t('modelPlaceholder');
+    }
+    localize();
     function settings() {
       return { ApiUrl: fields.ApiUrl.value.trim(), ApiKey: fields.ApiKey.value, Model: fields.Model.value.trim(),
         Enabled: fields.Enabled.checked, AutoDetect: fields.AutoDetect.checked, ShowDeviceMessages: fields.ShowDeviceMessages.checked,
@@ -58,11 +154,12 @@
       if (responseJson) options.dataType = 'json';
       try { return await ApiClient.ajax(options); }
       catch (error) {
+        let detail;
         try {
-          const detail = typeof error.json === 'function' ? await error.json() : JSON.parse(error.responseText || '{}');
-          if (detail.error) throw new Error(detail.error);
-        } catch (detailError) { if (!(detailError instanceof SyntaxError)) throw detailError; }
-        throw new Error('無法完成要求。請確認 Jellyfin 管理員權限與 AI API 設定。');
+          detail = typeof error?.json === 'function' ? await error.json() : JSON.parse(error?.responseText || '{}');
+        } catch { /* Some services return a plain text or HTML error. */ }
+        const message = language === 'zh-Hant' ? detail?.error : language === 'zh-Hans' ? detail?.errorHans : detail?.errorEn;
+        throw new Error(message || t('requestFailed'));
       }
     }
     async function load() {
@@ -71,7 +168,7 @@
       for (const key of ['Enabled', 'AutoDetect', 'ShowDeviceMessages']) fields[key].checked = value[key] ?? value[key[0].toLowerCase() + key.slice(1)];
       fields.ApiKey.value = '';
       fields.ClearKey.checked = false;
-      keyStatus.textContent = (value.HasKey ?? value.hasKey) ? '金鑰已儲存。留空沿用原金鑰。' : '尚未儲存金鑰。';
+      keyStatus.textContent = (value.HasKey ?? value.hasKey) ? t('savedKey') : t('missingKey');
     }
     async function run(button, busy, action) {
       if (!form.reportValidity()) return;
@@ -81,25 +178,30 @@
       catch (error) { status.textContent = error.message; }
       finally { button.disabled = false; }
     }
-    page.addEventListener('pageshow', () => load().catch(error => { status.textContent = error.message; }));
+    page.addEventListener('pageshow', () => {
+      localize();
+      load().catch(error => { status.textContent = error.message; });
+    });
     fields.ModelSelect.addEventListener('change', () => { if (fields.ModelSelect.value) fields.Model.value = fields.ModelSelect.value; });
-    page.querySelector('#mcModels').addEventListener('click', event => run(event.currentTarget, '載入模型清單…', async () => {
+    page.querySelector('#mcModels').addEventListener('click', event => run(event.currentTarget, t('loadingModels'), async () => {
       const result = await request('Models', settings(), true);
       const models = result.models ?? result.Models ?? [];
-      fields.ModelSelect.replaceChildren(new Option('選擇模型', ''), ...models.map(id => new Option(id, id)));
+      const placeholder = new Option(t('chooseModel'), '');
+      placeholder.dataset.i18n = 'chooseModel';
+      fields.ModelSelect.replaceChildren(placeholder, ...models.map(id => new Option(id, id)));
       fields.ModelSelect.value = fields.Model.value;
-      status.textContent = models.length ? '已載入 ' + models.length + ' 個模型。選擇後可測試網搜。' : '沒有可列出的模型，可手動輸入模型 ID。';
+      status.textContent = models.length ? t('modelsReady').replace('{count}', String(models.length)) : t('noModels');
     }));
-    page.querySelector('#mcTest').addEventListener('click', event => run(event.currentTarget, '正在測試模型是否能上網搜尋…', async () => {
+    page.querySelector('#mcTest').addEventListener('click', event => run(event.currentTarget, t('testing'), async () => {
       const result = await request('Test', settings(), true);
-      status.textContent = '網搜成功，辨認結果為《' + (result.title ?? result.Title) + '》。';
+      status.textContent = t('testSucceeded').replace('{title}', () => result.title ?? result.Title);
     }));
     form.addEventListener('submit', event => {
       event.preventDefault();
-      run(event.submitter ?? form.querySelector('[type=submit]'), '儲存設定中…', async () => {
+      run(event.submitter ?? form.querySelector('[type=submit]'), t('saving'), async () => {
         await request('Settings', settings(), false);
         await load();
-        status.textContent = '已儲存設定。';
+        status.textContent = t('saved');
       });
     });
   })();
