@@ -345,6 +345,10 @@
             link.target = '_blank';
             link.rel = 'noopener noreferrer';
             link.style.display = 'block';
+            // Follow the theme's text color: the browser's default link blue is hard to read on dark themes.
+            link.style.color = 'inherit';
+            link.style.textDecoration = 'underline';
+            link.style.opacity = '0.85';
             found.append(link);
           }
           cell(row, String(read(item, 'Matches')) + ' · ' + (read(item, 'Milliseconds') / 1000).toFixed(1) + ' s');
