@@ -169,4 +169,14 @@ using var prose = Response("completed", "I am not sure which film this is.");
 Check(AiClient.ParseRecall(prose.RootElement).Length == 0, "Ignore a knowledge answer without JSON.");
 Check(AiClient.WaitLimit(new PluginConfiguration()) is null &&
     AiClient.WaitLimit(new PluginConfiguration { TimeoutSeconds = 8 }) == TimeSpan.FromSeconds(8), "Wait without a limit unless the administrator sets one.");
+using var quickThemes = Response("completed", """
+    {"seriesNames":["Orbit Signal"],"candidates":[
+      {"kind":"song","title":"Lift Off","artist":"Test singer","aliases":["01. Lift Off"],"role":"op","credit":"OP"},
+      {"kind":"song","title":"Landing","artist":"Test singer","role":"ed","credit":"ED"},
+      {"kind":"song","title":"Mislabeled","artist":"Test singer","role":"op","credit":"エンディングテーマ"}]}
+    """);
+var quickOpenings = AiClient.ParseThemeRecall(quickThemes.RootElement, ThemeRoles.Opening);
+Check(quickOpenings.Length == 1 && quickOpenings[0].Title == "Lift Off" && quickOpenings[0].SeriesNames?.Single() == "Orbit Signal",
+    "Accept quick theme answers without a source but keep only songs credited in the requested role.");
+Check(AiClient.ParseThemeRecall(quickThemes.RootElement, ThemeRoles.None).Length == 0, "Use the quick theme pass only for theme clues.");
 Console.WriteLine("Media Clue smoke checks passed.");
