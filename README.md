@@ -18,9 +18,9 @@ Paste this URL into Jellyfin **Dashboard → Plugins → Repositories → Add Re
 https://github.com/taiwan-king/media-clue/releases/latest/download/manifest.json
 ```
 
-回到「擴充功能 → 可用的」，搜尋 **Media Clue**、點安裝，依提示重啟 Jellyfin。開啟插件設定後，填入 AI API URL 和金鑰，選擇模型，按「測試網搜」。成功後啟用並儲存。
+回到「擴充功能 → 可用的」，搜尋 **Media Clue**、點安裝，依提示重啟 Jellyfin。開啟插件設定後，填入 AI API URL 和金鑰，載入模型清單或手動輸入模型 ID，再按「測試網搜」。成功後啟用並儲存。
 
-Jellyfin 的網址和原本的 App 可繼續使用。插件執行所需的 AI API 提供模型清單及支援網搜工具的 Responses 介面。管理員可從插件頁停用或解除安裝，依提示重啟。
+Jellyfin 的網址和原本的 App 可繼續使用。AI API 需提供支援 `web_search` 工具的 Responses 介面。管理員可從插件頁停用或解除安裝，依提示重啟。
 
 ## 搜尋
 
