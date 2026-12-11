@@ -131,8 +131,8 @@ def verify_popup_preferences(admin_headers):
     uid, token = field(viewer, 'Id'), field(auth, 'AccessToken')
     viewer_headers = {'Authorization': viewer_auth['Authorization'] + ', Token="' + token + '"'}
     request('/Sessions/Capabilities/Full', {'supportedCommands': ['DisplayMessage'], 'supportsMediaControl': True}, viewer_headers)
-    address = SERVER.replace('http', 'ws', 1) + '/socket?' + urlencode({'api_key': token, 'deviceId': device_id})
-    socket = create_connection(address, timeout=5, suppress_origin=True)
+    address = SERVER.replace('http', 'ws', 1) + '/socket'
+    socket = create_connection(address, header=viewer_headers, timeout=5, suppress_origin=True)
 
     def search(term):
         return request('/Items?' + urlencode({'userId': uid, 'searchTerm': term, 'includeItemTypes': 'Audio', 'recursive': 'true', 'limit': 10}), headers=viewer_headers)
