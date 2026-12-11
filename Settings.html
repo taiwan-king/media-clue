@@ -28,11 +28,11 @@
         <input name="Model" id="mcModel" type="text" is="emby-input" maxlength="200" placeholder="Enter a model ID manually">
       </div>
       <div class="inputContainer">
-        <label for="mcTimeout" data-i18n="timeout">Web search timeout (seconds)</label>
-        <input name="TimeoutSeconds" id="mcTimeout" type="number" is="emby-input" min="3" max="45" required>
+        <label for="mcTimeout" data-i18n="timeout">Optional web search limit (seconds, 0 for unlimited)</label>
+        <input name="TimeoutSeconds" id="mcTimeout" type="number" is="emby-input" min="0" max="3600" placeholder="0">
       </div>
       <label class="emby-checkbox-label"><input name="AutoDetect" type="checkbox" is="emby-checkbox"><span data-i18n="autoDetect">Recognize clues automatically. To start a search explicitly, begin with AI and a space.</span></label>
-      <label class="emby-checkbox-label"><input name="ShowDeviceMessages" type="checkbox" is="emby-checkbox"><span data-i18n="deviceMessages">Notify supported devices when an identified item is missing from the library</span></label>
+      <label class="emby-checkbox-label"><input name="ShowDeviceMessages" type="checkbox" is="emby-checkbox"><span data-i18n="deviceMessages">Show theme-song lists and missing matches on supported devices</span></label>
       <div style="margin-top:1.5em">
         <button id="mcTest" type="button" is="emby-button" class="raised emby-button" data-i18n="test">Test web search</button>
         <button type="submit" is="emby-button" class="raised button-submit emby-button" data-i18n="save">Save</button>
@@ -59,9 +59,9 @@
         loadModels: "Load models",
         modelId: "Model ID",
         modelPlaceholder: "Enter a model ID manually",
-        timeout: "Web search timeout (seconds)",
+        timeout: "Optional web search limit (seconds, 0 for unlimited)",
         autoDetect: "Recognize clues automatically. To start a search explicitly, begin with AI and a space.",
-        deviceMessages: "Notify supported devices when an identified item is missing from the library",
+        deviceMessages: "Show theme-song lists and missing matches on supported devices",
         test: "Test web search",
         save: "Save",
         requestFailed: "Request failed. Check your Jellyfin administrator access and AI API settings.",
@@ -87,9 +87,9 @@
         loadModels: "載入模型",
         modelId: "模型 ID",
         modelPlaceholder: "可手動輸入模型 ID",
-        timeout: "網搜等待時間（秒）",
+        timeout: "網搜時間上限（選填，0 表示不限）",
         autoDetect: "自動辨識問句，也可在開頭輸入 AI 加空格啟動",
-        deviceMessages: "在支援訊息的裝置提示辨認成功但館藏查無",
+        deviceMessages: "在支援訊息的裝置顯示主題曲清單與未配對項目",
         test: "測試網搜",
         save: "儲存",
         requestFailed: "無法完成要求。請確認 Jellyfin 管理員權限與 AI API 設定。",
@@ -115,9 +115,9 @@
         loadModels: "加载模型",
         modelId: "模型 ID",
         modelPlaceholder: "可手动输入模型 ID",
-        timeout: "网页搜索等待时间（秒）",
+        timeout: "网页搜索时间上限（选填，0 表示不限）",
         autoDetect: "自动识别问句，也可在开头输入 AI 加空格启动",
-        deviceMessages: "在支持消息的设备上提示已识别但媒体库中未找到",
+        deviceMessages: "在支持消息的设备上显示主题曲列表和未匹配项目",
         test: "测试网页搜索",
         save: "保存",
         requestFailed: "无法完成请求。请检查 Jellyfin 管理员权限和 AI API 设置。",
