@@ -1,2 +1,27 @@
-# media-clue
-Media Clue（媒體線索） uses web-enabled AI to find movies and songs from a description and match them to your Jellyfin library.
+# 媒體線索 · Media Clue
+
+<img src="icon.svg" width="96" height="96" alt="媒體線索的放大鏡與聲波圖示">
+
+媒體線索讓 Jellyfin 的搜尋框接受描述。AI 會自行搜尋公開網頁以辨認電影、影集或歌曲，插件再用目前帳號的權限核對館藏。找到的項目會出現在原生搜尋結果，可直接開啟或播放。
+
+## 安裝
+
+1. 公開發行版上架後，將穩定的 [插件清單](https://github.com/taiwan-king/media-clue/releases/latest/download/manifest.json) 加到 Jellyfin 的「管理後台 → 插件 → 儲存庫」。
+2. 從目錄安裝 **Media Clue**，依提示重啟，然後開啟插件設定。
+3. 填入 AI API 的基礎網址及金鑰。按「載入模型」後選擇模型，也可以手動輸入模型 ID。按「測試網搜」確認模型能呼叫網搜工具，再勾選啟用並儲存。
+
+Jellyfin 的網址和原本的 App 可繼續使用。插件執行所需的 AI API 提供模型清單及支援網搜工具的 Responses 介面。管理員可從插件頁停用或解除安裝，依提示重啟。
+
+## 搜尋
+
+可直接輸入「有一部片是太空人在火星種馬鈴薯」。也可以在搜尋框輸入「AI 那首歌的前奏像太空通訊，歌詞提到地面控制中心」明確啟動辨認。
+
+一般片名搜尋走原有流程。網搜服務逾時或回應不支援網搜時，原有的搜尋結果仍可使用。確認辨認單一作品但在目前帳號的館藏查無時，支援裝置訊息的 App 可顯示一則短提示。
+
+## 資料流向
+
+網搜服務收到的是使用者輸入的線索及辨認指令。館藏核對在 Jellyfin 內以目前登入帳號的權限完成。AI 金鑰由管理員在伺服器的插件設定儲存，設定頁只顯示是否已儲存。
+
+## 建置與發行
+
+GitHub Actions 負責編譯、檢查與封裝。每次主分支更新會產生可供測試的 ZIP 與清單。維護者可在確認測試結果後手動執行發行工作流程。
