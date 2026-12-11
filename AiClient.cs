@@ -40,7 +40,9 @@ public sealed class AiClient : IDisposable
         only. For a song, preserve the original credited performer and title spelling, including the source script.
         Give verified alternate spellings of that same credited performer (such as the native spelling, romanization,
         or localized credit) as separate artistAliases. Do not list performers of covers as aliases. Include an album
-        if known. For screen media include the release year.
+        if known. When the query asks about a title's OP, ED, opening, ending, or theme, return only the songs and
+        not the source series. If several official themes fit because no season or episode was specified, return
+        up to three distinct songs with their credited performers. For screen media include the release year.
         Return only JSON in the form {"candidates":[{"kind":"movie|series|song", "title":"release title",
         "aliases":["genuine localized or alternate title"], "year":null, "artist":null, "artistAliases":[], "album":null}]}.
         Use exactly one kind per candidate. Never substitute a remake, cover, or live version for a known original.
