@@ -53,10 +53,8 @@ jobs:
                    'changelog': 'AI 網搜辨認、模型設定、原生館藏搜尋與支援裝置的提示。',
                    'sourceUrl': base + file.name,
                    'timestamp': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}]}]
-          Path('dist/manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '
-', encoding='utf-8')
-          Path('dist/version.txt').write_text(version + '
-', encoding='utf-8')
+          Path('dist/manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + chr(10), encoding='utf-8')
+          Path('dist/version.txt').write_text(version + chr(10), encoding='utf-8')
           with zipfile.ZipFile(file) as archive:
               assert set(archive.namelist()) == {'MediaClue.dll', 'thumb.png'}
               assert archive.testzip() is None
