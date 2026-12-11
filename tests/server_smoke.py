@@ -13,6 +13,7 @@ SERVER = os.environ.get('MEDIA_CLUE_TEST_SERVER', 'http://127.0.0.1:8096')
 FIXTURE_TITLE = 'Media Clue Orbit Fixture?'
 SONG_TITLE = 'Media Clue Signal Fixture'
 SONG_CLUE = '星際信號的片頭曲'
+RECALL_CLUE = 'astronaut who grows potatoes on Mars?'
 ALBUM_TITLE = '亂世千金倪亞·利斯頓 轉生為嬌弱千金的弒神武人華麗無雙錄'
 ENDING_TITLE = 'Tokimeki Un, Deux, Trois♪'
 OPENING_PATH = f'/music/{ALBUM_TITLE}/opening.mp3'
@@ -39,6 +40,7 @@ def request(path, data=None, headers=None):
 
 class FakeSearch(BaseHTTPRequestHandler):
     received_clues = []
+    received_recalls = []
 
     def log_message(self, *args):
         pass
@@ -68,6 +70,15 @@ class FakeSearch(BaseHTTPRequestHandler):
         else:
             body = self.rfile.read(int(self.headers.get('Content-Length', '0')))
         content = json.loads(body)
+        if self.path == '/v1/responses' and 'tools' not in content and 'stream' not in content:
+            if self.headers.get('Authorization') != 'Bearer ' + MOCK_KEY or content.get('model') != 'mock-web-model':
+                self.reply({'error': 'Unexpected knowledge request'}, 400)
+                return
+            self.received_recalls.append(content['input'])
+            known = [{'kind': 'movie', 'title': FIXTURE_TITLE, 'year': 2015}] if content['input'] == RECALL_CLUE else []
+            text = json.dumps({'candidates': known})
+            self.reply({'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': text}]}]})
+            return
         if self.path != '/v1/responses' or self.headers.get('Authorization') != 'Bearer ' + MOCK_KEY or content.get('model') != 'mock-web-model' or content.get('tools') != [{'type': 'web_search'}] or content.get('tool_choice') != 'required' or content.get('stream') is not True:
             self.reply({'error': 'Unexpected web search request'}, 400)
             return
@@ -178,6 +189,9 @@ def main():
         assert FIXTURE_TITLE not in FakeSearch.received_clues, 'An exact library title was sent to AI.'
         enriched = request('/Items?' + urlencode({**base, 'searchTerm': 'AI astronaut stranded on Mars growing potatoes'}), headers=headers)
         assert any(field(item, 'Id') == field(known, 'Id') for item in field(enriched, 'Items')), enriched
+        recalled = request('/Items?' + urlencode({**base, 'searchTerm': RECALL_CLUE}), headers=headers)
+        assert any(field(item, 'Id') == field(known, 'Id') for item in field(recalled, 'Items')), recalled
+        assert RECALL_CLUE in FakeSearch.received_recalls and RECALL_CLUE not in FakeSearch.received_clues, 'A known title still used web search.'
         song_result = request('/Items?' + urlencode({**songs, 'searchTerm': SONG_CLUE}), headers=headers)
         assert {field(item, 'Id') for item in field(song_result, 'Items')} == {paths['/music/original.mp3']}, song_result
         again = request('/Items?' + urlencode({**songs, 'searchTerm': 'AI ' + SONG_CLUE + '?'}), headers=headers)
