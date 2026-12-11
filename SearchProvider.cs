@@ -26,6 +26,8 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
     private static readonly Regex TrackNumber = new(@"^\s*(?:[0-9]{1,3}[.、)_:–-]\s+|\[[0-9]{1,3}\]\s*)", RegexOptions.CultureInvariant);
     private static readonly Regex LeadingThemeTitle = new(@"^(?:what\s+(?:is|are)\s+)?(?:the\s+)?(?:(?:opening|ending)\s+(?:theme|song)|op|ed)\s+(?:of|from|for)\s+(?<title>.+)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex TrailingSeason = new(@"(?:\s*(?:第[0-9一二三四五六七八九十]+[季期](?:前半|後半|后半|上半|下半)?|(?:season|cour|part)\s+[0-9]+)\s*)+$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex RequestedSeason = new(@"第\s*(?<season>[0-9一二三四五六七八九十]+)\s*[季期]|(?<![0-9])(?<season>[0-9]+)\s*[季期]|\bseason\s*(?<season>[0-9]+)|\bS(?<season>[0-9]{1,2})\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex RequestedCour = new(@"(?<first>前半|上半)|(?<second>後半|后半|下半)|\b(?:cour|part)\s*(?<cour>[0-9]+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     // Automatic detection waits for a real pause in typing; an explicit AI prefix needs only a short one.
     private static readonly TimeSpan AutomaticPause = TimeSpan.FromMilliseconds(900);
     private static readonly TimeSpan ExplicitPause = TimeSpan.FromMilliseconds(220);
@@ -97,8 +99,12 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
             // Optional: start the web search with the knowledge pass, so titles the model does not know are found sooner.
             if (!themes && config.ParallelWebSearch && !ai.HasOutcome(config, id, clue, null))
                 ai.Prefetch(config, id, clue, owner, reference, request, null);
-            if (!themes)
-            {
+                // An explicit request asks for a verified answer. Once the background web search has one, it replaces
+                // the knowledge answer, so a clue that starts with AI or ? is not stuck on the model's memory.
+                var verified = explicitSearch && ai.HasOutcome(config, id, clue, null);
+                var seasonRequest = themes ? ReadSeasonRequest(clue) : default;
+                if (!themes && !verified)
+                {
                 // Well-known works rarely need the web. The library match is the check on the model's answer.
                 var recalled = await RecallAsync(config, clue, owner, Remaining(), reference, request, ct);
                 if (recalled.Length > 0)
@@ -110,6 +116,8 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
                         Note("knowledge", recalled, hits.Length);
                         logger.LogInformation("Media Clue {Search} request {Request}: knowledge pass found {MatchCount} library matches; web search not needed.",
                             reference, request, hits.Length);
+                        // Show this answer now and verify it in the background. The verified list replaces it on the next search.
+                        if (explicitSearch) ai.Prefetch(config, id, clue, owner, reference, request, null);
                         return hits;
                     }
                 }
@@ -119,7 +127,7 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
                 // Start the complete, web-verified search now and classify the related library recordings meanwhile.
                 // The verified list replaces this quick answer on the next search for the clue.
                 ai.Prefetch(config, id, clue, owner, reference, request, findHints);
-                var quick = await RecallThemesAsync(config, id, clue, owner, Remaining(), reference, request, findHints, ct);
+                var quick = KeepRequestedSeason(await RecallThemesAsync(config, id, clue, owner, Remaining(), reference, request, findHints, ct), seasonRequest);
                 if (quick.Length > 0)
                 {
                     var labeled = quick.Select(candidate => candidate with
@@ -137,7 +145,7 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
                     }
                 }
             }
-            var candidates = await ai.ResolveAsync(config, id, clue, owner, Remaining(), ct, reference, request, findHints);
+            var candidates = KeepRequestedSeason(await ai.ResolveAsync(config, id, clue, owner, Remaining(), ct, reference, request, findHints), seasonRequest);
             if (series is not null) candidates = candidates.Select(candidate => candidate with
             {
                 SeriesNames = [.. (candidate.SeriesNames ?? []), series]
@@ -195,6 +203,43 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
     private static string LogValue(string? value) => string.IsNullOrWhiteSpace(value)
         ? "unknown"
         : new string(value.Where(c => !char.IsControl(c)).Take(80).ToArray());
+
+    internal readonly record struct SeasonRequest(int? Season, int? Cour);
+
+    // Reads a season or half named in a theme clue, such as 第二季, 2期, season 2, S2, 下半 or part 2.
+    internal static SeasonRequest ReadSeasonRequest(string clue)
+    {
+        var text = clue.Normalize(NormalizationForm.FormKC);
+        var season = RequestedSeason.Match(text) is { Success: true } seasonMatch ? SeasonNumber(seasonMatch.Groups["season"].Value) : null;
+        var courMatch = RequestedCour.Match(text);
+        int? cour = !courMatch.Success ? null
+            : courMatch.Groups["first"].Success ? 1
+            : courMatch.Groups["second"].Success ? 2
+            : SeasonNumber(courMatch.Groups["cour"].Value);
+        return new SeasonRequest(season, cour);
+    }
+
+    // When the clue names a season or half, drop songs verified for another one. Songs without that detail are
+    // dropped only when others have it, so a source that does not split seasons does not hide every song.
+    internal static Candidate[] KeepRequestedSeason(Candidate[] candidates, SeasonRequest request)
+    {
+        if (request.Season is { } season && candidates.Any(candidate => candidate.Season is not null))
+            candidates = candidates.Where(candidate => candidate.Season == season).ToArray();
+        if (request.Cour is { } cour && candidates.Any(candidate => candidate.Cour is not null))
+            candidates = candidates.Where(candidate => candidate.Cour is null || candidate.Cour == cour).ToArray();
+        return candidates;
+    }
+
+    private static int? SeasonNumber(string text)
+    {
+        if (int.TryParse(text, out var value)) return value > 0 ? value : null;
+        const string digits = "一二三四五六七八九";
+        var ten = text.IndexOf('十');
+        if (ten < 0) return text.Length == 1 && digits.IndexOf(text[0]) is var single and >= 0 ? single + 1 : null;
+        var tens = ten == 0 ? 1 : digits.IndexOf(text[0]) + 1;
+        var ones = ten == text.Length - 1 ? 0 : digits.IndexOf(text[^1]) + 1;
+        return ten <= 1 && tens > 0 && (ten == text.Length - 1 || ones > 0) ? tens * 10 + ones : null;
+    }
 
     internal static string? GetSeriesHint(string clue)
     {
