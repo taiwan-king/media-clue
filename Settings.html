@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head><meta charset="utf-8"><title>媒體線索 · Media Clue</title></head>
+<body>
+<div id="MediaCluePage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-select,emby-checkbox">
+  <div data-role="content"><div class="content-primary">
+    <h1>媒體線索</h1>
+    <p>從自然語句上網辨認電影、影集與歌曲，並放進目前帳號的原生館藏搜尋結果。</p>
+    <form id="MediaClueForm">
+      <label class="emby-checkbox-label"><input name="Enabled" type="checkbox" is="emby-checkbox"><span>啟用 AI 網搜</span></label>
+      <div class="inputContainer">
+        <label for="mcApiUrl">AI API URL</label>
+        <input name="ApiUrl" id="mcApiUrl" type="url" is="emby-input" required placeholder="https://api.openai.com/v1">
+      </div>
+      <div class="inputContainer">
+        <label for="mcApiKey">AI API Key</label>
+        <input name="ApiKey" id="mcApiKey" type="password" is="emby-input" autocomplete="new-password">
+        <div id="mcKeyStatus" class="fieldDescription"></div>
+        <label class="emby-checkbox-label"><input name="ClearKey" type="checkbox" is="emby-checkbox"><span>清除已儲存的金鑰</span></label>
+      </div>
+      <div class="selectContainer">
+        <label for="mcModelSelect">可選模型</label>
+        <select name="ModelSelect" id="mcModelSelect" is="emby-select"><option value="">請先載入模型</option></select>
+        <button id="mcModels" type="button" is="emby-button" class="raised emby-button">載入模型</button>
+      </div>
+      <div class="inputContainer">
+        <label for="mcModel">模型 ID</label>
+        <input name="Model" id="mcModel" type="text" is="emby-input" maxlength="200" placeholder="可手動輸入">
+      </div>
+      <div class="inputContainer">
+        <label for="mcTimeout">網搜等待時間（秒）</label>
+        <input name="TimeoutSeconds" id="mcTimeout" type="number" is="emby-input" min="3" max="45" required>
+      </div>
+      <label class="emby-checkbox-label"><input name="AutoDetect" type="checkbox" is="emby-checkbox"><span>自動辨識問句，也可用 AI 加空格明確啟動</span></label>
+      <label class="emby-checkbox-label"><input name="ShowDeviceMessages" type="checkbox" is="emby-checkbox"><span>在支援訊息的裝置提示辨認成功但館藏查無</span></label>
+      <div style="margin-top:1.5em">
+        <button id="mcTest" type="button" is="emby-button" class="raised emby-button">測試網搜</button>
+        <button type="submit" is="emby-button" class="raised button-submit emby-button">儲存</button>
+      </div>
+      <p id="mcStatus" role="status" aria-live="polite"></p>
+    </form>
+  </div></div>
+  <script>
+  (function () {
+    const page = document.getElementById('MediaCluePage');
+    const form = page.querySelector('form');
+    const fields = form.elements;
+    const status = page.querySelector('#mcStatus');
+    const keyStatus = page.querySelector('#mcKeyStatus');
+    function settings() {
+      return { ApiUrl: fields.ApiUrl.value.trim(), ApiKey: fields.ApiKey.value, Model: fields.Model.value.trim(),
+        Enabled: fields.Enabled.checked, AutoDetect: fields.AutoDetect.checked, ShowDeviceMessages: fields.ShowDeviceMessages.checked,
+        TimeoutSeconds: Number(fields.TimeoutSeconds.value), ClearKey: fields.ClearKey.checked };
+    }
+    async function request(path, data, responseJson) {
+      const options = { url: ApiClient.getUrl('MediaClue/' + path), type: data ? 'POST' : 'GET' };
+      if (data) { options.data = JSON.stringify(data); options.contentType = 'application/json'; }
+      if (responseJson) options.dataType = 'json';
+      try { return await ApiClient.ajax(options); }
+      catch (error) {
+        try {
+          const detail = typeof error.json === 'function' ? await error.json() : JSON.parse(error.responseText || '{}');
+          if (detail.error) throw new Error(detail.error);
+        } catch (detailError) { if (!(detailError instanceof SyntaxError)) throw detailError; }
+        throw new Error('無法完成要求。請確認 Jellyfin 管理員權限與 AI API 設定。');
+      }
+    }
+    async function load() {
+      const value = await request('Settings', null, true);
+      for (const key of ['ApiUrl', 'Model', 'TimeoutSeconds']) fields[key].value = value[key] ?? value[key[0].toLowerCase() + key.slice(1)];
+      for (const key of ['Enabled', 'AutoDetect', 'ShowDeviceMessages']) fields[key].checked = value[key] ?? value[key[0].toLowerCase() + key.slice(1)];
+      fields.ApiKey.value = '';
+      fields.ClearKey.checked = false;
+      keyStatus.textContent = (value.HasKey ?? value.hasKey) ? '金鑰已儲存。留空沿用原金鑰。' : '尚未儲存金鑰。';
+    }
+    async function run(button, busy, action) {
+      if (!form.reportValidity()) return;
+      button.disabled = true;
+      status.textContent = busy;
+      try { await action(); }
+      catch (error) { status.textContent = error.message; }
+      finally { button.disabled = false; }
+    }
+    page.addEventListener('pageshow', () => load().catch(error => { status.textContent = error.message; }));
+    fields.ModelSelect.addEventListener('change', () => { if (fields.ModelSelect.value) fields.Model.value = fields.ModelSelect.value; });
+    page.querySelector('#mcModels').addEventListener('click', event => run(event.currentTarget, '載入模型清單…', async () => {
+      const result = await request('Models', settings(), true);
+      const models = result.models ?? result.Models ?? [];
+      fields.ModelSelect.replaceChildren(new Option('選擇模型', ''), ...models.map(id => new Option(id, id)));
+      fields.ModelSelect.value = fields.Model.value;
+      status.textContent = models.length ? '已載入 ' + models.length + ' 個模型。選擇後可測試網搜。' : '沒有可列出的模型，可手動輸入模型 ID。';
+    }));
+    page.querySelector('#mcTest').addEventListener('click', event => run(event.currentTarget, '正在測試模型是否能上網搜尋…', async () => {
+      const result = await request('Test', settings(), true);
+      status.textContent = '網搜成功，辨認結果為《' + (result.title ?? result.Title) + '》。';
+    }));
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      run(event.submitter ?? form.querySelector('[type=submit]'), '儲存設定中…', async () => {
+        await request('Settings', settings(), false);
+        await load();
+        status.textContent = '已儲存設定。';
+      });
+    });
+  })();
+  </script>
+</div>
+</body>
+</html>
