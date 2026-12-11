@@ -199,6 +199,21 @@ Check(reloaded is { Length: 1 } && reloaded[0].Names.Contains("01. Lift Off") &&
     reloaded[0].Credit == "OP", "Keep AI outcomes across restarts.");
 Check(new OutcomeStore(storePath).Get("missing") is null, "Report outcomes that were never saved as missing.");
 
+var clearPath = Path.Combine(Path.GetTempPath(), "media-clue-" + Guid.NewGuid().ToString("N"), "ai-outcomes.json");
+var clearStore = new OutcomeStore(clearPath);
+var oneSong = new[] { new Candidate("song", "Lift Off", [], null, null, null) };
+clearStore.Put("wrong-a", oneSong, "clue-wrong");
+clearStore.Put("wrong-b", oneSong, "clue-wrong");
+clearStore.Put("right", oneSong, "clue-right");
+Check(clearStore.RemoveClue("clue-wrong") == 2, "Clear every saved outcome of one clue.");
+clearStore.Flush();
+var afterClear = new OutcomeStore(clearPath);
+Check(afterClear.Get("wrong-a") is null && afterClear.Get("wrong-b") is null && afterClear.Get("right") is not null,
+    "Keep the other clues when one clue is cleared, also after a restart.");
+afterClear.Clear();
+afterClear.Flush();
+Check(new OutcomeStore(clearPath).Get("right") is null, "Clear all saved outcomes.");
+
 var tuning = new { model = "m", tools = new[] { new { type = "web_search" } } };
 var tuned = AiClient.Shape(new PluginConfiguration { ReasoningEffort = "low", SearchContextSize = "low" }, "responses", tuning).ToJsonString();
 Check(tuned.Contains("\"reasoning\":{\"effort\":\"low\"}") && tuned.Contains("\"search_context_size\":\"low\""), "Send optional provider tuning.");
