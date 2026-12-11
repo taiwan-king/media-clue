@@ -2,6 +2,8 @@ name: Build Media Clue
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
     inputs:
       publish:
@@ -22,6 +24,8 @@ jobs:
         run: |
           dotnet build MediaClue.csproj -c Release
           dotnet run --project tests/MediaClue.Checks.csproj -c Release
+      - name: Verify settings display languages
+        run: node tests/settings_locale.cjs
       - name: Prepare catalog package
         run: |
           sudo apt-get update -qq
