@@ -55,7 +55,7 @@ jobs:
               'overview': 'AI web search for your library / 媒體線索：AI 網搜與館藏搜尋', 'owner': os.environ['GITHUB_REPOSITORY_OWNER'],
               'category': 'General', 'imageUrl': base + 'thumb.png', 'versions': [
                   {'version': version + '.0', 'targetAbi': abi, 'checksum': hashlib.md5(file.read_bytes()).hexdigest(),
-                   'changelog': 'Theme-song clues, song names for missing tracks, exact-title priority, and multilingual settings. / 可直接詢問片頭曲、顯示館藏未配對的歌名、優先比對完整片名，並提供英文、繁中和簡中介面。',
+                   'changelog': 'Full season theme lists, numbered soundtrack matching, optional time limit, and no duplicate AI requests on refresh. / 主題曲按季列出、支援曲序標題、預設不限時，並避免重讀重送 AI 網搜。',
                    'sourceUrl': base + file.name,
                    'timestamp': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}]}]
           Path('dist/manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + chr(10), encoding='utf-8')
