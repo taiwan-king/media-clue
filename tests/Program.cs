@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using MediaBrowser.Controller.Entities.Audio;
 using MediaClue;
 
 static void Check(bool condition, string scenario)
@@ -40,6 +41,19 @@ Check(AiClient.Endpoint("https://example.org/gateway/v1/", "models").AbsoluteUri
 Check(SearchProvider.GetClue("絕地救援", true) is null, "Keep normal title searches local.");
 Check(SearchProvider.GetClue("AI 太空人在火星種馬鈴薯", false) == "太空人在火星種馬鈴薯", "Honor explicit requests even with auto-detection off.");
 Check(SearchProvider.GetClue("有一部片在火星種馬鈴薯", true) is not null, "Detect a natural-language request.");
+const string openingClue = "星際信號的片頭曲";
+Check(SearchProvider.GetClue(openingClue, true) == openingClue, "Recognize an opening theme without punctuation or an AI prefix.");
+Check(SearchProvider.GetClue(openingClue, false) is null, "Honor disabled automatic detection.");
+Check(SearchProvider.GetClue("星际信号的片头曲", true) is not null, "Recognize a Simplified Chinese theme clue.");
+Check(SearchProvider.GetClue("opening theme for Orbit Signal", true) is not null, "Recognize an English theme clue.");
+using var songResponse = Response("completed", """
+    {"candidates":[{"kind":"song","title":"Signal","artist":"Hoshino Test","artistAliases":["星野テスト"],"album":"Anime soundtrack"}]}
+    """);
+var song = AiClient.ParseResponse(songResponse.RootElement).Single();
+Check(SearchProvider.Matches(song, new Audio { Name = "Signal", Artists = ["星野テスト"], Album = "Original single" }),
+    "Match the original performer when the song is on a different release.");
+Check(!SearchProvider.Matches(song, new Audio { Name = "Signal", Artists = ["Cover artist"], AlbumArtists = ["星野テスト"] }),
+    "Do not accept a same-title cover credited to a different performer.");
 static MemoryStream Events(params object[] events) => new(Encoding.UTF8.GetBytes(
     string.Concat(events.Select(value => "data: " + JsonSerializer.Serialize(value) + "\r\n\r\n"))));
 
