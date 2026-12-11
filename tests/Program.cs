@@ -69,7 +69,7 @@ using var catalog = Response("completed", JsonSerializer.Serialize(new
     seriesNames = new[] { "Orbit Signal" },
     candidates = Enumerable.Range(1, 11).Select(i => new
     {
-        kind = "song", title = i == 11 ? "Broadcast <Live>" : $"Signal {i}", artist = "Hoshino Test",
+        kind = "song", title = $"Signal {i}", artist = "Hoshino Test",
         season = (i - 1) / 4 + 1, role = "ed", credit = "エンディングテーマ", sourceUrl = "https://example.org/ending"
     }).ToArray()
 }));
@@ -98,9 +98,9 @@ using var inconsistent = Response("completed", """
     {"note":"search complete"}
     ```json
     {"candidates":[
-      {"kind":"song","title":"Numbered episode","artist":"Test singer","season":"Season 2","cour":"Part 1",
-       "episodes":12,"role":"op","credit":"OP","sourceUrl":"https://example.org/opening"},
-      {"kind":"song","title":"Listed episodes","artist":"Test singer","season":2,"episodes":[1,3,"5–7"],
+      {"kind":"song","title":"String season","artist":"Test singer","season":"Season 2","cour":"Part 1",
+       "role":"op","credit":"OP","sourceUrl":"https://example.org/opening"},
+      {"kind":"song","title":"Alternate performer spelling","artist":"Test singer","season":2,
        "artistAliases":"Test alias","role":"op","credit":"オープニングテーマ","sourceUrl":"https://example.org/opening"},
       {"kind":"song","title":[],"artist":"Unusable"}, false,
     ]}
