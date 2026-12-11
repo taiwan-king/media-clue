@@ -37,7 +37,7 @@ public sealed class PluginConfiguration : BasePluginConfiguration
     public bool Enabled { get; set; }
     public bool AutoDetect { get; set; } = true;
     public bool ShowDeviceMessages { get; set; } = true;
-    public int TimeoutSeconds { get; set; } = 12;
+    public int TimeoutSeconds { get; set; }
     internal bool IsReady => Enabled && !string.IsNullOrWhiteSpace(ApiUrl) && !string.IsNullOrWhiteSpace(Model);
 }
 
@@ -125,7 +125,7 @@ public sealed class SettingsController(AiClient web) : ControllerBase
         {
             ApiUrl = url, ApiKey = key, Model = model, Enabled = request.Enabled,
             AutoDetect = request.AutoDetect, ShowDeviceMessages = request.ShowDeviceMessages,
-            TimeoutSeconds = Math.Clamp(request.TimeoutSeconds, 3, 45)
+            TimeoutSeconds = request.TimeoutSeconds <= 0 ? 0 : Math.Clamp(request.TimeoutSeconds, 3, 3600)
         };
     }
 }
