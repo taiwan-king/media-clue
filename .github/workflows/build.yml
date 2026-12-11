@@ -55,7 +55,7 @@ jobs:
               'overview': 'AI web search for your library / 媒體線索：AI 網搜與館藏搜尋', 'owner': os.environ['GITHUB_REPOSITORY_OWNER'],
               'category': 'General', 'imageUrl': base + 'thumb.png', 'versions': [
                   {'version': version + '.0', 'targetAbi': abi, 'checksum': hashlib.md5(file.read_bytes()).hexdigest(),
-                   'changelog': 'Native search results with popup code and presentation-only response fields removed. / 移除彈窗與對應的程式及回覆欄位，透過原生搜尋顯示館藏配對。',
+                   'changelog': 'Verify localized soundtrack titles and performer credits against related library tracks in one web search. / 使用一次網搜核對相關館藏的各語言曲名與歌手署名。',
                    'sourceUrl': base + file.name,
                    'timestamp': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}]}]
           Path('dist/manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + chr(10), encoding='utf-8')
@@ -80,6 +80,15 @@ jobs:
             -metadata title='Media Clue Signal Fixture' -metadata artist='星野テスト' -metadata album='Original single' "$testdir/music/original.mp3"
           ffmpeg -hide_banner -loglevel error -f lavfi -i anullsrc=r=44100:cl=stereo -t 1 -c:a libmp3lame \
             -metadata title='Media Clue Signal Fixture' -metadata artist='Another performer' -metadata album='Other album' "$testdir/music/cover.mp3"
+          album='亂世千金倪亞·利斯頓 轉生為嬌弱千金的弒神武人華麗無雙錄'
+          album_dir="$testdir/music/$album"
+          mkdir -p "$album_dir"
+          ffmpeg -hide_banner -loglevel error -f lavfi -i anullsrc=r=44100:cl=stereo -t 1 -c:a libmp3lame \
+            -metadata title='Tokimeki Un, Deux, Trois♪' -metadata artist='Magic Vision Girls Party · Nia Liston (CV: Honoka Inoue)' -metadata album_artist='Magic Vision Girls Party' -metadata album="$album" "$album_dir/ending.mp3"
+          ffmpeg -hide_banner -loglevel error -f lavfi -i anullsrc=r=44100:cl=stereo -t 1 -c:a libmp3lame \
+            -metadata title='01. リスポーン!!' -metadata album_artist='Magic Vision Girls Party' -metadata album="$album" "$album_dir/opening.mp3"
+          ffmpeg -hide_banner -loglevel error -f lavfi -i anullsrc=r=44100:cl=stereo -t 1 -c:a libmp3lame \
+            -metadata title='Tokimeki Un, Deux, Trois♪' -metadata artist='Cover singer' -metadata album='Unrelated soundtrack' "$testdir/music/ending-cover.mp3"
           printf '%s' '<movie><title>Media Clue Orbit Fixture?</title><year>2015</year></movie>' > "$testdir/library/Media Clue Orbit Fixture (2015)/movie.nfo"
           unzip -q "dist/MediaClue_$version.zip" -d "$plugin_dir"
           python3 - <<'PY'
