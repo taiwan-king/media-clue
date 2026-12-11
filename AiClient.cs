@@ -1,10 +1,12 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 
 namespace MediaClue;
 
@@ -17,7 +19,7 @@ public sealed class MediaClueException(string message, Exception? inner = null, 
 
 internal sealed record Candidate(string Kind, string Title, string[]? Aliases, int? Year, string? Artist, string? Album,
     string[]? ArtistAliases = null, int? Season = null, int? Cour = null, string? Episodes = null,
-    string? Role = null, string[]? SeriesNames = null)
+    string? Role = null, string[]? SeriesNames = null, string? SourceUrl = null, string? Credit = null, bool CoverageIncomplete = false)
 {
     public IEnumerable<string> Names => new[] { Title }.Concat(Aliases ?? []).Where(x => !string.IsNullOrWhiteSpace(x) && x.Length <= 200)
         .Distinct(StringComparer.OrdinalIgnoreCase).Take(4);
@@ -26,7 +28,7 @@ internal sealed record Candidate(string Kind, string Title, string[]? Aliases, i
         .Where(name => !string.IsNullOrWhiteSpace(name) && name.Length <= 200).Distinct(StringComparer.OrdinalIgnoreCase).Take(8);
 }
 
-public sealed class AiClient(IHostApplicationLifetime hostLifetime) : IDisposable
+public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiClient> logger) : IDisposable
 {
     private static readonly HttpClient Http = new(new SocketsHttpHandler { AllowAutoRedirect = false })
     {
@@ -50,17 +52,22 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime) : IDisposabl
     private const string GeneralInstructions = "\nReturn at most three corroborated candidates, ranked by evidence.";
     private const string ThemeInstructions = """
 
-        Resolve OP as opening and ED as ending. Identify the series and find all seasons and cours already aired.
-        When no season or episode is specified, verify every aired season, each cour and episode-specific opening
-        or ending for the requested role. Search the official music pages, soundtrack track lists and episode credits
-        before composing the answer. Return every verified requested theme, including a song reused in an episode
-        when it is verified as that episode's opening or ending. Exclude insert songs that were not used as a theme,
-        future seasons and unrelated franchise entries. If a season or episode is specified, honor that scope.
-        Return only songs. Set season and cour as numbers when verified, role as "op" or "ed", and episodes as
-        an optional concise episode number or range. Do not guess the season. Group repeated use of the same recording
-        in one season/cour/role into a single entry. Put the series' short and full Japanese, traditional and simplified
-        Chinese, romanized and English titles in seriesNames where verified. Do not limit the song list to three.
+        Resolve the canonical title and enumerate all aired seasons, including split cours. For each in-scope season,
+        search the original-language series title, season, and the exact credited role. For endings use the term
+        エンディングテーマ; for openings use オープニングテーマ. Check official role-specific music sections, complete
+        theme collections and episode-specific special themes. Reconcile the track count of any official complete
+        collection with the songs you include. A general series music page alone does not prove the role. Verify each
+        song in a role-specific credit, and exclude inserts, unreleased entries and themes credited to the opposite
+        role. A song merely heard over credits is insufficient unless a source credits it as an official special theme.
+        Follow any specified season or episode. Preserve the credited performance, even if that performance is a cover.
+        When no season was specified, cross-check the earliest through the most recently aired independently.
+        Use the existing JSON fields plus sourceUrl (public source) and credit (short exact role label, e.g. ED,
+        OP, エンディングテーマ). Put original and localized names in seriesNames. At the top level also include
+        coverage: [{"season":1,"role":"op or ed","creditedCount":3,"complete":true,"sourceUrl":"https://..."}].
+        A coverage row is for one season and role, counting regular and official special themes within scope.
+        If the official count is uncertain, set complete to false. Return concise JSON only once verification finishes.
         """;
+    private sealed record Coverage(int Season, string? Role, int CreditedCount, bool Complete, string? SourceUrl);
     private sealed record SearchOutcome(Candidate[]? Candidates, MediaClueException? Error);
     private readonly MemoryCache _cache = new(new MemoryCacheOptions { SizeLimit = 512 });
     private readonly ConcurrentDictionary<(PluginConfiguration Config, Guid UserId, string Key), Lazy<Task<SearchOutcome>>> _pending = new();
@@ -108,32 +115,48 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime) : IDisposabl
 
     internal async Task<Candidate[]> SearchAsync(PluginConfiguration config, string clue, CancellationToken ct)
     {
-        var themes = SearchProvider.IsThemeClue(clue);
-        return await SendAsync(config, "responses", new
+        var scope = SearchProvider.GetThemeRoles(clue);
+        var roleInstruction = scope switch
         {
-            model = config.Model,
-            input = clue,
-            instructions = Instructions + (themes ? ThemeInstructions : GeneralInstructions),
-            tools = new[] { new { type = "web_search" } },
-            tool_choice = "required",
-            max_output_tokens = themes ? 24000 : 1800,
-            stream = true,
-            store = false
-        }, (content, token) => ReadSearchAsync(content, token, themes), true, ct);
+            ThemeRoles.Ending => "Find only officially credited ENDING themes (ED). Exclude all opening themes (OP).\n",
+            ThemeRoles.Opening => "Find only officially credited OPENING themes (OP). Exclude all ending themes (ED).\n",
+            ThemeRoles.Both => "Find both officially credited opening (OP) and ending (ED) themes, keeping their roles distinct.\n",
+            _ => string.Empty
+        };
+        var started = Stopwatch.GetTimestamp();
+        try
+        {
+            return await SendAsync(config, "responses", new
+            {
+                model = config.Model,
+                input = clue,
+                instructions = roleInstruction + Instructions + (scope == ThemeRoles.None ? GeneralInstructions : ThemeInstructions),
+                tools = new[] { new { type = "web_search" } },
+                tool_choice = "required",
+                max_output_tokens = scope == ThemeRoles.None ? 1800 : 9000,
+                stream = true,
+                store = false
+            }, (content, token) => ReadSearchAsync(content, token, scope), true, ct);
+        }
+        finally
+        {
+            logger.LogInformation("Media Clue web search ({Scope}) finished after {Milliseconds:F0} ms.",
+                scope, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+        }
     }
 
-    private static async Task<Candidate[]> ReadSearchAsync(HttpContent content, CancellationToken ct, bool themes)
+    private static async Task<Candidate[]> ReadSearchAsync(HttpContent content, CancellationToken ct, ThemeRoles scope)
     {
         if (string.Equals(content.Headers.ContentType?.MediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase))
         {
             await using var stream = await content.ReadAsStreamAsync(ct);
-            return await ParseEventStreamAsync(stream, ct, themes);
+            return await ParseEventStreamAsync(stream, ct, scope);
         }
         using var json = await ReadJsonAsync(content, ct);
-        return ParseResponse(json.RootElement, themes: themes);
+        return ParseResponse(json.RootElement, scope: scope);
     }
 
-    internal static async Task<Candidate[]> ParseEventStreamAsync(Stream stream, CancellationToken ct, bool themes = false)
+    internal static async Task<Candidate[]> ParseEventStreamAsync(Stream stream, CancellationToken ct, ThemeRoles scope = ThemeRoles.None)
     {
         using var reader = new StreamReader(stream, Encoding.UTF8, true, 4096, leaveOpen: true);
         var data = new StringBuilder();
@@ -168,7 +191,7 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime) : IDisposabl
                         completedMessages.Add(item.Clone());
                     break;
                 case "response.completed" when tick.TryGetProperty("response", out var response):
-                    return ParseResponse(response, completedSearch, completedMessages, themes);
+                    return ParseResponse(response, completedSearch, completedMessages, scope);
                 case "response.failed":
                 case "response.incomplete":
                 case "error":
@@ -181,7 +204,7 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime) : IDisposabl
     private static bool IsCompletedSearch(JsonElement item) =>
         StringValue(item, "type") == "web_search_call" && StringValue(item, "status") == "completed";
 
-    internal static Candidate[] ParseResponse(JsonElement root, bool completedSearch = false, IReadOnlyList<JsonElement>? completedMessages = null, bool themes = false)
+    internal static Candidate[] ParseResponse(JsonElement root, bool completedSearch = false, IReadOnlyList<JsonElement>? completedMessages = null, ThemeRoles scope = ThemeRoles.None)
     {
         var output = root.ValueKind == JsonValueKind.Object && root.TryGetProperty("output", out var items) && items.ValueKind == JsonValueKind.Array
             ? items.EnumerateArray().ToArray() : [];
@@ -201,18 +224,41 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime) : IDisposabl
             var valid = (candidates.Deserialize<Candidate[]>(JsonOptions) ?? []).Where(candidate => candidate is not null &&
                 candidate.Kind is "movie" or "series" or "song" && !string.IsNullOrWhiteSpace(candidate.Title) &&
                 candidate.Title.Length <= 200 && (candidate.Kind != "song" || candidate.PerformerNames.Any()));
-            if (!themes) return valid.Take(3).ToArray();
+            if (scope == ThemeRoles.None) return valid.Take(3).ToArray();
             var seriesNames = answer.RootElement.TryGetProperty("seriesNames", out var titles) && titles.ValueKind == JsonValueKind.Array
                 ? titles.EnumerateArray().Where(value => value.ValueKind == JsonValueKind.String).Select(value => value.GetString())
                     .OfType<string>().Where(title => title.Length is > 0 and <= 200).Distinct(StringComparer.OrdinalIgnoreCase).Take(12).ToArray()
                 : [];
-            return valid.Where(candidate => candidate.Kind == "song")
-                .DistinctBy(candidate => (candidate.Season, candidate.Cour, candidate.Role?.ToLowerInvariant(),
-                    candidate.Title.ToUpperInvariant(), candidate.PerformerNames.First().ToUpperInvariant()))
-                .Select(candidate => candidate with { SeriesNames = seriesNames }).ToArray();
+            var songs = valid.Where(candidate =>
+            {
+                var role = ParseRole(candidate.Role);
+                return candidate.Kind == "song" && candidate.Season is > 0 && role != ThemeRoles.None && (scope & role) == role &&
+                    candidate.Credit is { Length: > 0 and <= 120 } credit && SearchProvider.ReadThemeCredits(credit) == role &&
+                    IsWebSource(candidate.SourceUrl);
+            }).DistinctBy(candidate => (candidate.Season, candidate.Cour, ParseRole(candidate.Role),
+                candidate.Title.ToUpperInvariant(), candidate.PerformerNames.First().ToUpperInvariant())).ToArray();
+            var coverage = answer.RootElement.TryGetProperty("coverage", out var rows) && rows.ValueKind == JsonValueKind.Array
+                ? rows.Deserialize<Coverage[]>(JsonOptions) ?? [] : [];
+            var audits = coverage.Where(row => row is not null && (scope & ParseRole(row.Role)) != ThemeRoles.None).ToArray();
+            var auditedRoles = audits.Aggregate(ThemeRoles.None, (roles, row) => roles | ParseRole(row.Role));
+            var actual = songs.GroupBy(song => (song.Season, ParseRole(song.Role))).ToDictionary(group => group.Key, group => group.Count());
+            var incomplete = (auditedRoles & scope) != scope || audits.Any(row => !row.Complete || !IsWebSource(row.SourceUrl) ||
+                actual.GetValueOrDefault((row.Season, ParseRole(row.Role))) != row.CreditedCount) ||
+                actual.Keys.Any(key => !audits.Any(row => row.Season == key.Season && ParseRole(row.Role) == key.Item2));
+            return songs.Select(song => song with { SeriesNames = seriesNames, CoverageIncomplete = incomplete }).ToArray();
         }
         catch (JsonException ex) { throw new MediaClueException("模型已完成網搜，但作品資料無法讀取。", ex, englishMessage: "The model completed a web search, but its titles could not be read.", simplifiedMessage: "模型已完成网页搜索，但作品数据无法读取。"); }
     }
+
+    private static ThemeRoles ParseRole(string? role) => role?.Trim().ToLowerInvariant() switch
+    {
+        "op" => ThemeRoles.Opening,
+        "ed" => ThemeRoles.Ending,
+        _ => ThemeRoles.None
+    };
+
+    private static bool IsWebSource(string? value) => value is { Length: > 0 and <= 2048 } &&
+        Uri.TryCreate(value, UriKind.Absolute, out var uri) && uri.Scheme is "https" or "http" && uri.UserInfo.Length == 0;
 
     private static string OutputText(IEnumerable<JsonElement> items) => string.Concat(items
         .Where(item => StringValue(item, "type") == "message")
