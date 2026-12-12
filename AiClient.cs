@@ -114,11 +114,14 @@ internal sealed class SearchAttempt(string clue, long started)
     private int _pending;
     private bool _matched, _cached, _failed, _aborted, _ran;
     internal long Started => started;
-    internal bool Active { get { lock (_sync) return _pending != 0; } }
 
-    internal void Cache()
+    internal void Cache(Candidate[]? candidates = null)
     {
-        lock (_sync) _cached = true;
+        lock (_sync)
+        {
+            _cached = true;
+            if (!_matched && _watched.Count == 0 && candidates is not null) _candidates = candidates;
+        }
     }
 
     // The shared work can outlive every HTTP waiter. Never retain a request or user object here.
@@ -150,10 +153,10 @@ internal sealed class SearchAttempt(string clue, long started)
             if (outcome?.Candidates is { } rows)
             {
                 var web = mode.Contains("web", StringComparison.Ordinal);
-                if (web || _candidates.Length == 0)
+                if (!_matched && (web || _candidates.Length == 0))
                 {
-                    _candidates = rows.Length == 0 && _items.Count != 0 ? _candidates : rows;
-                    if (!_matched) _route = web ? "web" : mode == "recall" ? "knowledge" : "quick";
+                    _candidates = rows;
+                    _route = web ? "web" : mode == "recall" ? "knowledge" : "quick";
                 }
                 if (web) { _failed = false; _error = _errorEn = null; }
             }
@@ -176,7 +179,7 @@ internal sealed class SearchAttempt(string clue, long started)
             if (!_matched || _items.Count > before)
             {
                 _route = route;
-                if (route == "web" || _candidates.Length == 0) _candidates = rows;
+                if (relevant || _candidates.Length == 0) _candidates = rows;
             }
             _matched |= relevant;
         }
@@ -359,7 +362,8 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
         At most three corroborated candidates in evidence order. Put confirmed library matches FIRST.
         Output only compact JSON. Omit null, empty or irrelevant fields. For a confirmed movie or series in
         search_library, use only {"libraryIndex":0,"sourceUrl":"https://..."} with its actual index and
-        evidence URL. The server already has this row's titles and year. For other candidates include kind,
+        evidence URL. This compact format overrides title/year/alias output requirements for such matches.
+        Still check the names and year against the evidence. For other candidates include kind,
         title, sourceUrl, and relevant verified aliases and identityUrls. For songs always include title and artist.
         Format: {"candidates":[...]}.
         """;
@@ -601,23 +605,27 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
     internal int Forget(string clue)
     {
         var key = SearchKey(clue);
-        SearchSlot[] slots;
+        int removed;
         lock (_gate)
         {
-            slots = _slots.Where(known => known.Key == key).ToArray();
-            foreach (var slot in slots) _slots.Remove(slot);
+            foreach (var pending in _pending.Keys.Where(k => k.Key == key).ToArray()) _pending.Remove(pending);
+            var slots = _slots.Where(known => known.Key == key).ToArray();
+            foreach (var slot in slots) { _slots.Remove(slot); _cache.Remove(slot); }
+            removed = Math.Max(slots.Length, Store?.RemoveClue(ClueHash(key)) ?? 0);
         }
-        foreach (var slot in slots) _cache.Remove(slot);
-        var removed = Math.Max(slots.Length, Store?.RemoveClue(ClueHash(key)) ?? 0);
         logger.LogInformation("Media Clue cleared {Count} cached AI outcomes for one clue.", removed);
         return removed;
     }
 
     internal void ForgetAll()
     {
-        lock (_gate) _slots.Clear();
-        _cache.Compact(1.0);
-        Store?.Clear();
+        lock (_gate)
+        {
+            _pending.Clear();
+            _slots.Clear();
+            _cache.Compact(1.0);
+            Store?.Clear();
+        }
         logger.LogInformation("Media Clue cleared all cached AI outcomes.");
     }
 
@@ -638,7 +646,7 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
             {
                 if (identity != key) continue;
                 // Sibling categories arrive in a burst. A later identical query is a new cache hit.
-                if (attempt.Active || Math.Abs(Stopwatch.GetElapsedTime(attempt.Started, started).TotalSeconds) <= 2)
+                if (Math.Abs(Stopwatch.GetElapsedTime(attempt.Started, started).TotalSeconds) <= 2)
                     return attempt;
                 break;
             }
@@ -667,7 +675,7 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
         if (TryGetOutcome(slot, out var cached))
         {
             logger.LogInformation("Media Clue {Search} request {Request}: used cached AI outcome ({Mode}).", reference, request, slot.Mode);
-            trace?.Cache();
+            trace?.Cache(cached.Candidates);
             return Unwrap(cached);
         }
         var (entry, joined) = Join(slot, owner, true, reference, request, run);
@@ -782,8 +790,16 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
             // An empty answer may only mean the sources were thin that time, so ask again soon instead of for 30 days.
             var found = outcome.Candidates is { Length: > 0 };
             options.AbsoluteExpirationRelativeToNow = outcome.Error is not null ? FailureLifetime : found ? OutcomeStore.Lifetime : EmptyLifetime;
-            Remember(slot, outcome, options);
-            if (found && !slot.Mode.StartsWith("theme-recall", StringComparison.Ordinal)) Store?.Put(StoreKey(slot), outcome.Candidates!, ClueHash(slot.Key));
+            lock (_gate)
+            {
+                // Forget may detach a pending job. Its old waiters can finish, but it must not refill the cache.
+                if (_pending.TryGetValue(slot, out var current) && ReferenceEquals(current, entry))
+                {
+                    Remember(slot, outcome, options);
+                    if (found && !slot.Mode.StartsWith("theme-recall", StringComparison.Ordinal))
+                        Store?.Put(StoreKey(slot), outcome.Candidates!, ClueHash(slot.Key));
+                }
+            }
             return outcome;
         }
         catch (OperationCanceledException) when (entry.Cancel.IsCancellationRequested && !hostLifetime.ApplicationStopping.IsCancellationRequested)
