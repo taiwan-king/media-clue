@@ -21,12 +21,29 @@ async function verifyLocale(locale, expected) {
     addEventListener() {},
     reportValidity: () => true
   };
+  const events = {};
+  const rows = [];
+  let tick;
+  const recent = { contains: () => false, replaceChildren() {} };
+  function createElement(tag) {
+    if (tag !== 'table') return element({ style: {} });
+    rows.length = 0;
+    return {
+      style: {}, createTHead: () => ({ insertRow: () => ({ append() {} }) }),
+      createTBody: () => ({ insertRow() {
+        const cells = [];
+        rows.push(cells);
+        return { insertCell() { const cell = { style: {}, append() {} }; cells.push(cell); return cell; } };
+      } })
+    };
+  }
   const nodes = { form, '#mcStatus': status, '#mcKeyStatus': {}, '#mcModels': modelButton, '#mcTest': testButton,
-    '#mcRecent': {}, '#mcRecentLoad': { addEventListener() {} },
+    '#mcRecent': recent, '#mcRecentLoad': { addEventListener() {} },
     '#mcClearCache': { addEventListener() {} }, '#mcRecentStatus': {} };
-  const page = { querySelector: key => nodes[key], querySelectorAll: () => labels, addEventListener() {} };
+  const page = { querySelector: key => nodes[key], querySelectorAll: () => labels, addEventListener(name, cb) { events[name] = cb; } };
   const context = {
-    document: { documentElement: { lang: locale }, getElementById: () => page },
+    setInterval(cb) { tick = cb; return 1; }, clearInterval() { tick = undefined; },
+    document: { createElement, documentElement: { lang: locale }, getElementById: () => page },
     navigator: { language: 'zh-TW' },
     ApiClient: {
       getUrl: path => path,
@@ -38,6 +55,27 @@ async function verifyLocale(locale, expected) {
   assert.equal(page.lang, expected.language);
   await testButton.click({ currentTarget: testButton });
   assert.equal(status.textContent, expected.error);
+  const entry = { time: new Date().toISOString(), clue: 'example', route: 'web', state: 'running',
+    clientState: 'waiting', cached: false, milliseconds: 1200, matches: null };
+  context.ApiClient.ajax = async ({ url }) => url.endsWith('/Recent') ? [entry] : {};
+  events.pageshow();
+  await new Promise(resolve => setImmediate(resolve));
+  const [pending, timeout, cache] = {
+    en: ['Not matched yet', 'Likely timed out', 'Hit'],
+    'zh-Hant': ['尚未配對', '疑似逾時', '命中'],
+    'zh-Hans': ['尚未匹配', '疑似超时', '命中']
+  }[expected.language];
+  assert.equal(rows[0][6].textContent, pending);
+  Object.assign(entry, { state: 'done', clientState: 'timeout', candidates: ['Verified title'] });
+  await tick();
+  assert.deepEqual(rows[0].slice(4, 8).map(c => c.textContent), ['Verified title', '1.2 s', pending, timeout]);
+  Object.assign(entry, { clientState: 'returned', matches: 0, cached: true });
+  await tick();
+  assert.equal(rows[0][5].textContent, '—');
+  assert.equal(rows[0][6].textContent, '0');
+  assert.equal(rows[0][8].textContent, cache);
+  events.pagehide();
+  assert.equal(tick, undefined);
 }
 
 async function main() {

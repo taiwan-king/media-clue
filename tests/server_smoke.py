@@ -49,6 +49,8 @@ def request(path, data=None, headers=None):
 class FakeSearch(BaseHTTPRequestHandler):
     received_clues = []
     first_request_at = {}
+    started_stream = threading.Event()
+    finish_stream = threading.Event()
     received_recalls = []
     tool_questions = []
     tool_rows = []
@@ -146,7 +148,7 @@ class FakeSearch(BaseHTTPRequestHandler):
             self.reply({'error': 'Fixture unavailable'}, 503)
             return
         if clue == TOOL_SERIES:
-            candidates = [{'kind': 'series', 'title': 'A different release title', 'libraryIndex': 0, 'year': 2023}] if rows else []
+            candidates = [{'libraryIndex': 0, 'sourceUrl': 'https://example.org/verified-show'}] if rows else []
         elif clue == FALLBACK_CLUES[0]:
             candidates = [{'kind': 'song', 'title': 'Opening only', 'artist': 'Test', 'role': 'op', 'credit': 'OP',
                            'sourceUrl': 'https://example.org/opening'}]
@@ -193,6 +195,7 @@ class FakeSearch(BaseHTTPRequestHandler):
         message = {'type': 'message', 'content': [{'type': 'output_text', 'text': result}]}
         events = [
             {'type': 'response.web_search_call.completed', 'item_id': 'ws-fixture'},
+            *({'type': 'response.output_text.delta', 'delta': result[p:p + 7]} for p in range(0, len(result), 7)),
             {'type': 'response.output_item.done', 'item': message},
             {'type': 'response.completed', 'response': {'output': [message]}},
         ]
@@ -201,6 +204,13 @@ class FakeSearch(BaseHTTPRequestHandler):
         self.send_header('Content-Type', 'text/event-stream')
         self.send_header('Content-Length', str(len(stream)))
         self.end_headers()
+        if clue == TOOL_SERIES and rows and not self.started_stream.is_set():
+            split = stream.index(b'data: {"type": "response.output_item.done"')
+            self.wfile.write(stream[:split])
+            self.wfile.flush()
+            self.started_stream.set()
+            self.finish_stream.wait(4)
+            stream = stream[split:]
         self.wfile.write(stream)
 
 
@@ -371,9 +381,23 @@ def main():
         with ThreadPoolExecutor() as workers:
             movie_result = workers.submit(find_items, base, TOOL_SERIES)
             series_result = workers.submit(find_items, series, TOOL_SERIES)
-            assert not movie_result.result()
-            assert series_result.result() == {field(premiere, 'Id')}
+            audio_result = workers.submit(find_items, songs, TOOL_SERIES)
+            combined_result = workers.submit(find_items, broad, TOOL_SERIES)
+            assert FakeSearch.started_stream.wait(12), 'Expected streamed library selection'
+            try:
+                pending = [r for r in request('/MediaClue/Recent', headers=headers) if field(r, 'Clue') == TOOL_SERIES]
+                assert len(pending) == 1 and field(pending[0], 'State') == 'running', pending
+                assert field(pending[0], 'Matches') is None, pending
+            finally:
+                FakeSearch.finish_stream.set()
+            assert not movie_result.result() and not audio_result.result()
+            assert series_result.result() == combined_result.result() == {field(premiere, 'Id')}
+        finished = [r for r in request('/MediaClue/Recent', headers=headers) if field(r, 'Clue') == TOOL_SERIES]
+        assert len(finished) == 1 and field(finished[0], 'Matches') == 1 and not field(finished[0], 'Cached'), finished
+        assert field(finished[0], 'ClientState') == 'returned' and field(finished[0], 'State') == 'done', finished
         assert find_items(broad, TOOL_SERIES + '?') == {field(premiere, 'Id')}
+        cached = request('/MediaClue/Recent', headers=headers)[0]
+        assert field(cached, 'Cached') and field(cached, 'Matches') == 1 and field(cached, 'Milliseconds') == 0, cached
         assert FakeSearch.tool_questions == [TOOL_SERIES], FakeSearch.tool_questions
         assert TOOL_SERIES not in FakeSearch.received_recalls, 'Unexpected knowledge request alongside the library tool.'
         assert FakeSearch.received_clues.count(TOOL_SERIES) == 1, FakeSearch.received_clues

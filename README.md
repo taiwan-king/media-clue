@@ -37,6 +37,10 @@ Jellyfin 的網址和原本的 App 可繼續使用。AI API 需提供支援 `web
 
 同一帳號、同一館藏範圍和相同線索的各分類共用一次查詢流程。一次成功的函式查詢與網搜需要兩輪 AI 請求。核對電影與影集時，年份只協助排列同名版本。歌曲核對錄音識別碼，或比對曲名與演出者等資訊。AI 可從 TMDB、IMDb、MusicBrainz、官方發行資訊等來源查證原名、譯名和錄音版本。指定 OP、ED、季別或上、下半季時，插件會依曲目分類與可取得的季別資訊篩選。
 
+電影與影集在網搜確認館藏後，可只回傳本輪的臨時序號和公開來源。插件用當次清單還原名稱與年份。沒有相符序號時仍可使用原名、別名與識別碼。歌曲仍核對曲名與歌手，主題曲另核對季別與片頭、片尾用途。
+
+若服務提供串流，網搜完成事件之後，每收到一筆完整且有來源的候選，插件便可先在原帳號及搜尋範圍內查找對應名稱。已指定錄音的歌曲直接沿用批次核對。正式網搜結果會等完整回覆通過驗證後才回傳及寫入快取。搜尋時間依服務與線索而異，無法保證在 25 秒內完成。
+
 ### 快速結果和資料流向
 
 - 開啟館藏查詢時，一般線索依序完成函式查詢與網搜，不另外請模型做知識判斷。
@@ -47,11 +51,19 @@ Jellyfin 的網址和原本的 App 可繼續使用。AI API 需提供支援 `web
 
 ### 等待時間、快取與排查
 
-AI 等待時間預設為 0，搜尋畫面不限時。選填的上限從開始詢問 AI 起算，超過後背景仍可繼續。AI 請求的保護上限為設定值的 10 倍，介於 60 秒至 1 小時，未設上限時為 15 分鐘。用戶端也可能自行逾時。同時最多處理 3 個網搜流程。「推理強度」和「網搜內容量」需服務支援。
+AI 等待時間預設為 0，插件不主動限制前景等待時間。選填的上限從開始詢問 AI 起算，超過後背景仍可繼續。AI 請求的保護上限為設定值的 10 倍，介於 60 秒至 1 小時，未設上限時為 15 分鐘。用戶端也可能自行逾時。同時最多處理 3 個網搜流程。「推理強度」和「網搜內容量」需服務支援。
 
 成功的網搜和一般知識判斷清單會存入插件資料夾，保留 30 天，重啟後仍可使用。主題曲快速清單僅存於記憶體，最長 30 天，重啟後清除。空清單只在記憶體保留 10 分鐘，失敗約 2 分鐘。啟用館藏查詢後，查證結果會按帳號與搜尋範圍隔離。未使用館藏資料的快速判斷與一般網搜結果可跨帳號共用。改用其他 API 網址、模型或館藏查詢模式時會分開使用查證快取。
 
-設定頁「最近的 AI 線索」僅在記憶體保留最近 50 筆，列出候選、來源、命中數與耗時。可清除單筆或全部結果。伺服器日誌可依 Media Clue 搜尋識別碼查詢裝置、搜尋範圍、快取和配對數。主題曲日誌會依快速判斷或網搜標出被排除的候選序號及原因，例如片頭與片尾標記衝突、缺少來源、季別不符或未找到可見曲目。`search_library` 日誌提供關鍵詞數、回傳筆數與耗時，不列出搜尋文字、館藏名稱、帳號或金鑰。
+### 查看搜尋進度
+
+設定頁「最近的 AI 線索」在記憶體保留最近 50 次搜尋，伺服器重啟後清空。啟動 AI 或使用快取時就建立紀錄。同帳號、裝置、範圍與輸入批次在兩秒內開始的分類請求共用一列。設定頁開啟期間每五秒更新，也可按「重新整理」。更新清單只讀紀錄，不會再問 AI。可以清除單筆或全部快取。
+
+- **AI 耗時**從 AI 工作啟動算到完成，含工具查詢和等候服務的時間，不含輸入等待與最後的館藏配對。完全由快取回答時顯示「—」。共用進行中的 AI 工作不算快取命中。
+- **館藏命中**按項目去重。「尚未配對」表示尚無相關分類完成核對。零筆表示已完成但沒有命中，或 AI 沒有辨識出候選。工具查到的初步清單不計入命中。
+- **用戶端請求**與 AI 狀態分開。Android TV 在約 30 秒取消時標示「疑似逾時」，這是伺服器依中斷時間推估。用戶端離線後，仍在處理的 AI 可以更新候選與來源。「已回傳」指插件已回傳給伺服器，無法確認電視已顯示。官方電視 App 取消後不會自動刷新原搜尋頁。
+
+伺服器日誌可依 Media Clue 搜尋識別碼查詢裝置、搜尋範圍、快取和配對數。主題曲日誌會依快速判斷或網搜標出被排除的候選序號及原因，例如片頭與片尾標記衝突、缺少來源、季別不符或未找到可見曲目。`search_library` 日誌提供關鍵詞數、回傳筆數與耗時，不列出搜尋文字、館藏名稱、帳號或金鑰。
 
 ## 建置與發行
 
@@ -76,8 +88,20 @@ A successful tool and web verification sequence takes two AI requests. Category 
 
 Web verification continues in the background and requires a public source for each theme. Subsequent searches prefer verified matches. On error, an empty list or no visible match for the requested category, the plugin checks the user's cached quick list again without another AI request.
 
+For a verified movie or series, the model can return just a temporary index and public source. The plugin resolves it against the same lookup. Unmatched candidates still use alternate titles and provider identifiers. Songs retain title and artist checks. After a completed web search event, complete, sourced candidates can start scoped title lookups as the response streams. Indexed recordings use the existing batched check. Final validation still precedes publishing and caching the web answer. Provider latency varies and a 25-second response cannot be guaranteed.
+
 ### Timing and troubleshooting
 
 The default search wait of 0 is unlimited. An optional limit starts when AI processing begins. Background work can continue after that wait. Individual AI requests have a safety limit of ten times the setting, bounded to 60 seconds through one hour, or 15 minutes when unset. Clients may time out independently. Up to three web searches run at once. Reasoning effort and search context size depend on provider support.
 
-Successful web and ordinary knowledge answers persist for 30 days. Quick theme lists stay in memory for up to 30 days and are cleared on restart. Empty answers stay in memory for 10 minutes and errors for about two minutes. Tool-assisted outcomes are isolated by account and library scope. Knowledge and ordinary web answers that use no library data can be shared. Changing the API URL, model or library tool mode selects separate verification results. **Recent AI clues** shows the last 50 records in memory. Clear one result or all results there. Server logs include a search reference, cache and match information. For rejected themes, they also identify the pass, candidate position and reason, such as conflicting credits, missing source, season mismatch or no visible match. The `search_library` entry reports term count, row count and elapsed time without logging titles, clues, usernames or keys. The server stores the key. Settings support English, Traditional Chinese and Simplified Chinese, with English as the fallback.
+Successful web and ordinary knowledge answers persist for 30 days. Quick theme lists stay in memory for up to 30 days and are cleared on restart. Empty answers stay in memory for 10 minutes and errors for about two minutes. Tool-assisted outcomes are isolated by account and library scope. Knowledge and ordinary web answers that use no library data can be shared. Changing the API URL, model or library tool mode selects separate verification results.
+
+### Search progress
+
+**Recent AI clues** keeps 50 searches in memory until restart. A row appears when work starts or a cached answer is used. Category requests starting within two seconds for the same viewer, device, scope and input burst share one row. The open settings page refreshes every five seconds without sending AI requests. You can also refresh manually or clear one or all cached results.
+
+- **AI time** measures shared work including tool calls and service waits. It excludes the typing delay and final library matching. A cache hit shows a dash. Joining ongoing work counts as a miss.
+- **Library matches** counts distinct items. “Not matched yet” means the relevant comparison has not completed. Zero means no matching item or no identified candidate. Tool suggestions do not count as matches.
+- **Client request** is separate from AI status. “Likely timed out” is an estimate based on Android TV canceling around 30 seconds. Continuing background work can still update a disconnected search. “Returned” indicates the plugin returned to the server. The TV app does not automatically refresh a canceled search.
+
+Server logs include a search reference, cache and match information. For rejected themes, they also identify the pass, candidate position and reason, such as conflicting credits, missing source, season mismatch or no visible match. The `search_library` entry reports term count, row count and elapsed time without logging titles, clues, usernames or keys. The server stores the key. Settings support English, Traditional Chinese and Simplified Chinese, with English as the fallback.

@@ -56,7 +56,7 @@ internal sealed record LibraryTrackHint(string Title, string[] Artists, string A
 
 // One line of the administrator's recent clue list. Kept in memory only.
 internal sealed record ClueRecord(DateTimeOffset Time, string Clue, string Route, string[] Candidates, string[] Sources,
-    int Matches, long Milliseconds, string? Error = null, string? ErrorEn = null)
+    int? Matches, long Milliseconds, string? Error, string? ErrorEn, string State, string ClientState, bool Cached)
 {
     internal static string[] Describe(IEnumerable<Candidate> candidates) => candidates.Take(12).Select(candidate =>
         candidate.Title + (candidate.Artist is { Length: > 0 } artist ? " – " + artist : string.Empty) +
@@ -67,6 +67,149 @@ internal sealed record ClueRecord(DateTimeOffset Time, string Clue, string Route
     internal static string[] SourcesOf(IEnumerable<Candidate> candidates) => candidates.Select(candidate => candidate.SourceUrl).OfType<string>()
         .Where(url => url.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || url.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
         .Distinct(StringComparer.Ordinal).Take(12).ToArray();
+}
+
+// A lookup is shared, but each waiting category must check its own permissions and media scope.
+internal sealed class CandidateFeed
+{
+    private readonly List<Candidate> _rows = [];
+    private readonly HashSet<Action<Candidate>> _listeners = [];
+    internal IDisposable? Subscribe(Action<Candidate>? listener)
+    {
+        if (listener is null) return null;
+        lock (_rows)
+        {
+            _listeners.Add(listener);
+            foreach (var row in _rows) listener(row);
+        }
+        return new Subscription(this, listener);
+    }
+    private sealed class Subscription(CandidateFeed feed, Action<Candidate> listener) : IDisposable
+    {
+        public void Dispose() { lock (feed._rows) feed._listeners.Remove(listener); }
+    }
+    internal void Publish(Candidate row)
+    {
+        lock (_rows)
+        {
+            if (_rows.Count >= 96) return;
+            _rows.Add(row);
+            foreach (var listener in _listeners) listener(row);
+        }
+    }
+}
+
+// One per input burst, independent of the lifetime of any category's HTTP request.
+internal sealed class SearchAttempt(string clue, long started)
+{
+    private readonly object _sync = new();
+    private readonly HashSet<Guid> _items = [];
+    private readonly HashSet<int> _watched = [];
+    private readonly DateTimeOffset _time = DateTimeOffset.UtcNow;
+    private Candidate[] _candidates = [];
+    private string _route = "web";
+    private string _client = "waiting";
+    private string? _error, _errorEn;
+    private long _first, _last;
+    private int _pending;
+    private bool _matched, _cached, _failed, _aborted, _ran;
+    internal long Started => started;
+
+    internal void Cache(Candidate[]? candidates = null)
+    {
+        lock (_sync)
+        {
+            _cached = true;
+            if (!_matched && _watched.Count == 0 && candidates is not null) _candidates = candidates;
+        }
+    }
+
+    // The shared work can outlive every HTTP waiter. Never retain a request or user object here.
+    internal void Watch(Task<AiClient.SearchOutcome> work, string mode, long at)
+    {
+        lock (_sync)
+        {
+            if (!_watched.Add(work.Id)) return;
+            if (_first == 0 || at < _first) _first = at;
+            _pending++;
+        }
+        _ = ObserveAsync(work, mode);
+    }
+
+    private async Task ObserveAsync(Task<AiClient.SearchOutcome> work, string mode)
+    {
+        AiClient.SearchOutcome? outcome = null;
+        bool canceled = false;
+        try { outcome = await work.ConfigureAwait(false); }
+        catch (OperationCanceledException) { canceled = true; }
+        catch (Exception) { /* Unexpected faults are logged by the provider. */ }
+        lock (_sync)
+        {
+            _pending--;
+            _last = Stopwatch.GetTimestamp();
+            _aborted |= canceled;
+            if (outcome?.FromCache == true) _cached = true;
+            else _ran = true;
+            if (outcome?.Candidates is { } rows)
+            {
+                var web = mode.Contains("web", StringComparison.Ordinal);
+                if (!_matched && (web || _candidates.Length == 0))
+                {
+                    _candidates = rows;
+                    _route = web ? "web" : mode == "recall" ? "knowledge" : "quick";
+                }
+                if (web) { _failed = false; _error = _errorEn = null; }
+            }
+            else if (!canceled && (mode.Contains("web", StringComparison.Ordinal) || _candidates.Length == 0))
+            {
+                _failed = true;
+                _error = outcome?.Error?.Message;
+                _errorEn = outcome?.Error?.EnglishMessage;
+            }
+        }
+    }
+
+    internal void Match(string route, Candidate[] rows, IEnumerable<Guid> ids, bool relevant)
+    {
+        lock (_sync)
+        {
+            if (_client == "waiting") _client = "returned";
+            var before = _items.Count;
+            _items.UnionWith(ids);
+            if (!_matched || _items.Count > before)
+            {
+                _route = route;
+                if (relevant || _candidates.Length == 0) _candidates = rows;
+            }
+            _matched |= relevant;
+        }
+    }
+
+    internal void Stop(string reason, MediaClueException? error = null)
+    {
+        lock (_sync)
+        {
+            if (_client != "timeout" || reason == "replaced") _client = reason;
+            if (error is not null && reason == "failed")
+            {
+                _failed = true;
+                _error = error.Message;
+                _errorEn = error.EnglishMessage;
+            }
+        }
+    }
+
+    internal ClueRecord Snapshot()
+    {
+        lock (_sync)
+        {
+            var status = _pending > 0 ? "running" : _aborted ? "stopped" : _failed ? "failed" : _first == 0 && !_cached ? "running" : "done";
+            var elapsed = _first == 0 ? 0 : (long)Stopwatch.GetElapsedTime(_first, _pending > 0 ? Stopwatch.GetTimestamp() : _last).TotalMilliseconds;
+            return new(_time, clue, _failed && _items.Count == 0 ? "error" : _route,
+                ClueRecord.Describe(_candidates), ClueRecord.SourcesOf(_candidates), _matched ? _items.Count : null,
+                _cached && !_ran && _pending == 0 ? 0 : elapsed, _error, _errorEn, status, _client, _cached && !_ran && _pending == 0);
+        }
+    }
 }
 
 // Successful AI outcomes survive restarts. Keys are hashes, so the file holds no search text or account IDs.
@@ -216,10 +359,13 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
         """;
     private const string GeneralInstructions = """
 
-        Return at most three corroborated candidates, ranked by evidence.
-        Return only JSON with this shape: {"seriesNames":[],"candidates":[{"kind":"movie|series|song",
-        "title":"release title","aliases":[],"year":null,"artist":null,"artistAliases":[],"album":null,
-        "season":null,"cour":null,"role":null,"sourceUrl":null,"identityUrls":[]}]}.
+        At most three corroborated candidates in evidence order. Put confirmed library matches FIRST.
+        Output only compact JSON. Omit null, empty or irrelevant fields. For a confirmed movie or series in
+        search_library, use only {"libraryIndex":0,"sourceUrl":"https://..."} with its actual index and
+        evidence URL. This compact format overrides title/year/alias output requirements for such matches.
+        Still check the names and year against the evidence. For other candidates include kind,
+        title, sourceUrl, and relevant verified aliases and identityUrls. For songs always include title and artist.
+        Format: {"candidates":[...]}.
         """;
     private const string ThemeInstructions = """
 
@@ -258,7 +404,7 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
         Check plausible matches against the actual clue and public evidence, including localized titles, before ranking.
         Do not submit private catalog data or identifiers to web search. Use public titles and facts inferred from the clue.
         Prefer corroborated library matches. For each confirmed match add libraryIndex (its integer index in matches)
-        to the candidate. Keep the genuine release title in title. For songs also verify the exact recording, role and
+        to the candidate. Omit redundant titles only for indexed movies and series. For songs also verify the exact recording, role and
         performers, and include equivalent local performer spellings in artistAliases. Do not conflate covers or versions.
         If no local row fits, omit libraryIndex and supply verified candidates and aliases for a second local lookup.
         """;
@@ -296,12 +442,14 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
     internal static readonly string[] ContextSizes = ["low", "medium", "high"];
     // A request that waited this long was meant for this clue rather than a pause while typing.
     private static readonly TimeSpan CommitAfter = TimeSpan.FromSeconds(4);
-    private sealed record SearchOutcome(Candidate[]? Candidates, MediaClueException? Error);
+    internal sealed record SearchOutcome(Candidate[]? Candidates, MediaClueException? Error, bool FromCache = false);
     // Only the service and model change an outcome. Saving unrelated settings keeps every cached result.
     private readonly record struct SearchSlot(string Api, string Model, Guid UserId, string Mode, string Key);
     private sealed class PendingSearch(CancellationTokenSource cancel)
     {
         internal CancellationTokenSource Cancel { get; } = cancel;
+        internal long Started { get; } = Stopwatch.GetTimestamp();
+        internal CandidateFeed Progress { get; } = new();
         internal Task<SearchOutcome> Work { get; set; } = Task.FromResult(new SearchOutcome([], null));
         internal int Waiters { get; set; }
         internal bool Committed { get; set; }
@@ -312,7 +460,7 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
     private readonly object _gate = new();
     private readonly Dictionary<SearchSlot, PendingSearch> _pending = new();
     private readonly Dictionary<string, (string Text, string Key, long At)> _latest = new(StringComparer.Ordinal);
-    private readonly LinkedList<ClueRecord> _recent = new();
+    private readonly LinkedList<((string Owner, Guid Scope, long Observation) Key, SearchAttempt Attempt)> _recent = new();
     private OutcomeStore? _store;
     private readonly HashSet<SearchSlot> _slots = new();
 
@@ -355,15 +503,15 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
         TryGetOutcome(Slot(config, Guid.Empty, "recall", clue), out var cached) ? cached.Candidates : null;
 
     internal Task<Candidate[]> RecallAsync(PluginConfiguration config, string clue, string owner, TimeSpan? wait,
-        CancellationToken ct, string reference, string request) =>
+        CancellationToken ct, string reference, string request, SearchAttempt trace) =>
         AwaitOutcomeAsync(Slot(config, Guid.Empty, "recall", clue), owner, wait, ct, reference, request,
-            token => RecallOnceAsync(config, clue, token, reference, request));
+            (token, _) => RecallOnceAsync(config, clue, token, reference, request), trace);
 
     // Any result informed by library data is scoped to the viewer.
     internal Task<Candidate[]> ResolveAsync(PluginConfiguration config, Guid userId, string clue, string owner, TimeSpan? wait,
-        CancellationToken ct, string reference, string request, Func<CancellationToken, Task<LibraryTrackHint[]>>? findHints, LibraryLookup? lookup) =>
+        CancellationToken ct, string reference, string request, Func<CancellationToken, Task<LibraryTrackHint[]>>? findHints, LibraryLookup? lookup, SearchAttempt trace, Action<Candidate> preview) =>
         AwaitOutcomeAsync(WebSlot(config, userId, clue, findHints, lookup), owner, wait, ct, reference, request,
-            WebSearch(config, clue, reference, request, findHints, lookup));
+            WebSearch(config, clue, reference, request, findHints, lookup), trace, preview);
 
     internal bool HasOutcome(PluginConfiguration config, Guid userId, string clue, Func<CancellationToken, Task<LibraryTrackHint[]>>? findHints, LibraryLookup? lookup) =>
         TryGetOutcome(WebSlot(config, userId, clue, findHints, lookup), out _);
@@ -376,11 +524,13 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
     // Starts the web search without waiting for it. Nobody waits for it yet, so it is committed: a newer clue from the
     // same device must not stop it as abandoned.
     internal void Prefetch(PluginConfiguration config, Guid userId, string clue, string owner, string reference, string request,
-        Func<CancellationToken, Task<LibraryTrackHint[]>>? findHints, LibraryLookup? lookup)
+        Func<CancellationToken, Task<LibraryTrackHint[]>>? findHints, LibraryLookup? lookup, SearchAttempt trace)
     {
         var slot = WebSlot(config, userId, clue, findHints, lookup);
         if (TryGetOutcome(slot, out _)) return;
-        if (!Join(slot, owner, false, reference, request, WebSearch(config, clue, reference, request, findHints, lookup)).Joined)
+        var (job, joined) = Join(slot, owner, false, reference, request, WebSearch(config, clue, reference, request, findHints, lookup));
+        trace.Watch(job.Work, slot.Mode, job.Started);
+        if (!joined)
             logger.LogInformation("Media Clue {Search} request {Request}: started the full web search in the background.", reference, request);
     }
 
@@ -391,13 +541,13 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
         TryGetOutcome(ThemeSlot(config, userId, libraryScope, clue), out var outcome) ? outcome.Candidates ?? [] : [];
 
     internal Task<Candidate[]> RecallThemesAsync(PluginConfiguration config, Guid userId, string clue, string owner, TimeSpan? wait,
-        CancellationToken ct, string reference, string request, Func<CancellationToken, Task<LibraryTrackHint[]>> findHints, Guid? libraryScope) =>
+        CancellationToken ct, string reference, string request, Func<CancellationToken, Task<LibraryTrackHint[]>> findHints, Guid? libraryScope, SearchAttempt trace) =>
         AwaitOutcomeAsync(ThemeSlot(config, userId, libraryScope, clue), owner, wait, ct, reference, request,
-            async token =>
+            async (token, _) =>
             {
                 var hints = await findHints(token);
                 return hints.Length == 0 ? [] : await RecallThemesOnceAsync(config, clue, hints, token, reference, request);
-            });
+            }, trace);
 
     private static SearchSlot WebSlot(PluginConfiguration config, Guid userId, string clue,
         Func<CancellationToken, Task<LibraryTrackHint[]>>? findHints, LibraryLookup? lookup) =>
@@ -455,64 +605,82 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
     internal int Forget(string clue)
     {
         var key = SearchKey(clue);
-        SearchSlot[] slots;
+        int removed;
         lock (_gate)
         {
-            slots = _slots.Where(known => known.Key == key).ToArray();
-            foreach (var slot in slots) _slots.Remove(slot);
+            foreach (var pending in _pending.Keys.Where(k => k.Key == key).ToArray()) _pending.Remove(pending);
+            var slots = _slots.Where(known => known.Key == key).ToArray();
+            foreach (var slot in slots) { _slots.Remove(slot); _cache.Remove(slot); }
+            removed = Math.Max(slots.Length, Store?.RemoveClue(ClueHash(key)) ?? 0);
         }
-        foreach (var slot in slots) _cache.Remove(slot);
-        var removed = Math.Max(slots.Length, Store?.RemoveClue(ClueHash(key)) ?? 0);
         logger.LogInformation("Media Clue cleared {Count} cached AI outcomes for one clue.", removed);
         return removed;
     }
 
     internal void ForgetAll()
     {
-        lock (_gate) _slots.Clear();
-        _cache.Compact(1.0);
-        Store?.Clear();
+        lock (_gate)
+        {
+            _pending.Clear();
+            _slots.Clear();
+            _cache.Compact(1.0);
+            Store?.Clear();
+        }
         logger.LogInformation("Media Clue cleared all cached AI outcomes.");
     }
 
     // Hooks for checking the shared-search rules without an AI service.
     internal Task<Candidate[]> ShareAsync(PluginConfiguration config, string mode, string clue, string owner, TimeSpan? wait,
-        CancellationToken ct, Func<CancellationToken, Task<Candidate[]>> run) =>
-        AwaitOutcomeAsync(Slot(config, Guid.Empty, mode, clue), owner, wait, ct, "test", "-", run);
+        CancellationToken ct, Func<CancellationToken, Task<Candidate[]>> run, SearchAttempt? trace = null) =>
+        AwaitOutcomeAsync(Slot(config, Guid.Empty, mode, clue), owner, wait, ct, "test", "-", (token, _) => run(token), trace);
 
     internal void StartShared(PluginConfiguration config, string mode, string clue, string owner, Func<CancellationToken, Task<Candidate[]>> run) =>
-        Join(Slot(config, Guid.Empty, mode, clue), owner, false, "test", "-", run);
+        Join(Slot(config, Guid.Empty, mode, clue), owner, false, "test", "-", (ct, _) => run(ct));
 
-    internal void Record(ClueRecord record)
+    internal SearchAttempt BeginAttempt(string owner, Guid scope, long observation, string clue, long started)
     {
         lock (_recent)
         {
-            _recent.AddFirst(record);
-            while (_recent.Count > 50) _recent.RemoveLast();
+            var key = (owner, scope, observation);
+            foreach (var (identity, attempt) in _recent)
+            {
+                if (identity != key) continue;
+                // Sibling categories arrive in a burst. A later identical query is a new cache hit.
+                if (Math.Abs(Stopwatch.GetElapsedTime(attempt.Started, started).TotalSeconds) <= 2)
+                    return attempt;
+                break;
+            }
+            var created = new SearchAttempt(clue, started);
+            _recent.AddFirst((key, created));
+            if (_recent.Count > 50) _recent.RemoveLast();
+            return created;
         }
     }
 
     internal ClueRecord[] RecentClues()
     {
-        lock (_recent) return _recent.ToArray();
+        lock (_recent) return _recent.Select(row => row.Attempt.Snapshot()).ToArray();
     }
 
-    private Func<CancellationToken, Task<Candidate[]>> WebSearch(PluginConfiguration config, string clue, string reference, string request,
-        Func<CancellationToken, Task<LibraryTrackHint[]>>? findHints, LibraryLookup? lookup) => async token =>
+    private Func<CancellationToken, CandidateFeed, Task<Candidate[]>> WebSearch(PluginConfiguration config, string clue, string reference, string request,
+        Func<CancellationToken, Task<LibraryTrackHint[]>>? findHints, LibraryLookup? lookup) => async (token, feed) =>
         {
             var hints = findHints is null ? null : await findHints(token);
-            return await SearchAsync(config, clue, token, hints, reference, request, background: true, lookup: lookup);
+            return await SearchAsync(config, clue, token, hints, reference, request, background: true, lookup: lookup, feed: feed);
         };
 
     private async Task<Candidate[]> AwaitOutcomeAsync(SearchSlot slot, string owner, TimeSpan? wait, CancellationToken ct,
-        string reference, string request, Func<CancellationToken, Task<Candidate[]>> run)
+        string reference, string request, Func<CancellationToken, CandidateFeed, Task<Candidate[]>> run, SearchAttempt? trace = null, Action<Candidate>? preview = null)
     {
         if (TryGetOutcome(slot, out var cached))
         {
             logger.LogInformation("Media Clue {Search} request {Request}: used cached AI outcome ({Mode}).", reference, request, slot.Mode);
+            trace?.Cache(cached.Candidates);
             return Unwrap(cached);
         }
         var (entry, joined) = Join(slot, owner, true, reference, request, run);
+        trace?.Watch(entry.Work, slot.Mode, entry.Started);
+        using var subscription = entry.Progress.Subscribe(preview);
         if (joined)
             logger.LogInformation("Media Clue {Search} request {Request}: joined an existing AI search ({Mode}).", reference, request, slot.Mode);
         var waitStarted = Stopwatch.GetTimestamp();
@@ -524,6 +692,7 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
         }
         catch (TimeoutException)
         {
+            trace?.Stop("limit");
             logger.LogInformation("Media Clue {Search} request {Request}: wait limit reached; the AI search ({Mode}) continues in the background.",
                 reference, request, slot.Mode);
             throw new MediaClueException("AI 搜尋仍在背景進行，稍後再搜尋同一線索即可看到結果。",
@@ -542,7 +711,7 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
     }
 
     private (PendingSearch Entry, bool Joined) Join(SearchSlot slot, string owner, bool wait, string reference, string request,
-        Func<CancellationToken, Task<Candidate[]>> run)
+        Func<CancellationToken, CandidateFeed, Task<Candidate[]>> run)
     {
         lock (_gate)
         {
@@ -601,7 +770,7 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
 
     private static Candidate[] Unwrap(SearchOutcome outcome) => outcome.Error is { } error ? throw error : outcome.Candidates ?? [];
 
-    private async Task<SearchOutcome> RunOnceAsync(SearchSlot slot, PendingSearch entry, Func<CancellationToken, Task<Candidate[]>> run,
+    private async Task<SearchOutcome> RunOnceAsync(SearchSlot slot, PendingSearch entry, Func<CancellationToken, CandidateFeed, Task<Candidate[]>> run,
         string reference, string request)
     {
         try
@@ -610,10 +779,10 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
             if (TryGetOutcome(slot, out var cached))
             {
                 logger.LogInformation("Media Clue {Search} request {Request}: used cached AI outcome ({Mode}).", reference, request, slot.Mode);
-                return cached;
+                return cached with { FromCache = true };
             }
             SearchOutcome outcome;
-            try { outcome = new SearchOutcome(await run(entry.Cancel.Token), null); }
+            try { outcome = new SearchOutcome(await run(entry.Cancel.Token, entry.Progress), null); }
             catch (MediaClueException ex) { outcome = new SearchOutcome(null, ex); }
             // Jellyfin can reopen saved search URLs without user input. Keep results; let failures expire so a
             // temporary provider problem does not last until the server restarts.
@@ -621,8 +790,16 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
             // An empty answer may only mean the sources were thin that time, so ask again soon instead of for 30 days.
             var found = outcome.Candidates is { Length: > 0 };
             options.AbsoluteExpirationRelativeToNow = outcome.Error is not null ? FailureLifetime : found ? OutcomeStore.Lifetime : EmptyLifetime;
-            Remember(slot, outcome, options);
-            if (found && !slot.Mode.StartsWith("theme-recall", StringComparison.Ordinal)) Store?.Put(StoreKey(slot), outcome.Candidates!, ClueHash(slot.Key));
+            lock (_gate)
+            {
+                // Forget may detach a pending job. Its old waiters can finish, but it must not refill the cache.
+                if (_pending.TryGetValue(slot, out var current) && ReferenceEquals(current, entry))
+                {
+                    Remember(slot, outcome, options);
+                    if (found && !slot.Mode.StartsWith("theme-recall", StringComparison.Ordinal))
+                        Store?.Put(StoreKey(slot), outcome.Candidates!, ClueHash(slot.Key));
+                }
+            }
             return outcome;
         }
         catch (OperationCanceledException) when (entry.Cancel.IsCancellationRequested && !hostLifetime.ApplicationStopping.IsCancellationRequested)
@@ -832,7 +1009,7 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
     }
 
     internal async Task<Candidate[]> SearchAsync(PluginConfiguration config, string clue, CancellationToken ct,
-        LibraryTrackHint[]? libraryHints = null, string reference = "settings-test", string request = "-", bool background = false, LibraryLookup? lookup = null)
+        LibraryTrackHint[]? libraryHints = null, string reference = "settings-test", string request = "-", bool background = false, LibraryLookup? lookup = null, CandidateFeed? feed = null)
     {
         var scope = SearchProvider.GetThemeRoles(clue);
         var roleInstruction = RoleInstruction(scope);
@@ -867,6 +1044,7 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
             var turn = lookup is null ? null : await RequestLibraryAsync(config, clue, lookup, libraryHints, reference, request, ct);
             object input = turn is { } result ? result.Input : libraryHints is { Length: > 0 }
                 ? HintInput(clue, libraryHints) : clue;
+            var supplied = turn?.Hits ?? libraryHints?.Select(h => h.AsHit()).ToArray();
             var candidates = await SendAsync(config, "responses", new
             {
                 model = config.Model,
@@ -881,10 +1059,9 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
             }, (content, token) =>
             {
                 headers = Elapsed();
-                return ReadSearchAsync(content, token, scope, Observe, count => reportedCandidates = count, Rejections(reference, request, "web"));
+                return ReadSearchAsync(content, token, scope, Observe, count => reportedCandidates = count, Rejections(reference, request, "web"), supplied, feed);
             }, true, background ? BackgroundLimit(config) : WaitLimit(config), ct);
-            var supplied = turn?.Hits ?? libraryHints?.Select(h => h.AsHit()).ToArray();
-            if (supplied is { Length: > 0 }) candidates = candidates.Select(c => WithLibraryTitle(c, supplied)).ToArray();
+
             acceptedCandidates = candidates.Length;
             return candidates;
         }
@@ -904,23 +1081,25 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
     }
 
     private static async Task<Candidate[]> ReadSearchAsync(HttpContent content, CancellationToken ct, ThemeRoles scope,
-        Action<string> observe, Action<int> reportCandidates, Action<int, string> reject)
+        Action<string> observe, Action<int> reportCandidates, Action<int, string> reject, LibraryHit[]? supplied, CandidateFeed? feed)
     {
         if (string.Equals(content.Headers.ContentType?.MediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase))
         {
             await using var stream = await content.ReadAsStreamAsync(ct);
-            return await ParseEventStreamAsync(stream, ct, scope, observe, reportCandidates, reject);
+            return await ParseEventStreamAsync(stream, ct, scope, observe, reportCandidates, reject, supplied, feed);
         }
         using var json = await ReadJsonAsync(content, ct);
-        return ParseResponse(json.RootElement, scope: scope, reportCandidates: reportCandidates, reject: reject);
+        return ParseResponse(json.RootElement, scope: scope, reportCandidates: reportCandidates, reject: reject, supplied: supplied);
     }
 
     internal static async Task<Candidate[]> ParseEventStreamAsync(Stream stream, CancellationToken ct, ThemeRoles scope = ThemeRoles.None,
-        Action<string>? observe = null, Action<int>? reportCandidates = null, Action<int, string>? reject = null)
+        Action<string>? observe = null, Action<int>? reportCandidates = null, Action<int, string>? reject = null,
+        LibraryHit[]? supplied = null, CandidateFeed? feed = null)
     {
         using var reader = new StreamReader(stream, Encoding.UTF8, true, 4096, leaveOpen: true);
         var data = new StringBuilder();
         var completedSearch = false;
+        var previews = new Dictionary<(string?, int?), PreviewReader>();
         var completedMessages = new List<JsonElement>();
         var total = 0;
         while (await reader.ReadLineAsync(ct) is { } line)
@@ -949,13 +1128,19 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
                 case "response.web_search_call.completed" when !string.IsNullOrWhiteSpace(StringValue(tick, "item_id")):
                     completedSearch = true;
                     break;
+                case "response.output_text.delta" when feed is not null && completedSearch && StringValue(tick, "delta") is { } delta:
+                    var key = (StringValue(tick, "item_id"), ReadNumber(tick, "content_index"));
+                    if (!previews.TryGetValue(key, out var preview) && previews.Count < 12)
+                        previews[key] = preview = new PreviewReader(scope, supplied, feed);
+                    preview?.Append(delta);
+                    break;
                 case "response.output_item.done" when tick.TryGetProperty("item", out var item):
                     completedSearch |= IsCompletedSearch(item);
                     if (StringValue(item, "type") == "message" && completedMessages.Count < 12)
                         completedMessages.Add(item.Clone());
                     break;
                 case "response.completed" when tick.TryGetProperty("response", out var response):
-                    return ParseResponse(response, completedSearch, completedMessages, scope, reportCandidates, reject);
+                    return ParseResponse(response, completedSearch, completedMessages, scope, reportCandidates, reject, supplied);
                 case "response.failed":
                 case "response.incomplete":
                 case "error":
@@ -969,7 +1154,7 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
         StringValue(item, "type") == "web_search_call" && StringValue(item, "status") == "completed";
 
     internal static Candidate[] ParseResponse(JsonElement root, bool completedSearch = false, IReadOnlyList<JsonElement>? completedMessages = null,
-        ThemeRoles scope = ThemeRoles.None, Action<int>? reportCandidates = null, Action<int, string>? reject = null)
+        ThemeRoles scope = ThemeRoles.None, Action<int>? reportCandidates = null, Action<int, string>? reject = null, LibraryHit[]? supplied = null)
     {
         var output = root.ValueKind == JsonValueKind.Object && root.TryGetProperty("output", out var items) && items.ValueKind == JsonValueKind.Array
             ? items.EnumerateArray().ToArray() : [];
@@ -985,8 +1170,52 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
                 simplifiedMessage: "模型已完成网页搜索，但未返回可读取的曲目列表。");
         var candidates = answer.RootElement.GetProperty("candidates");
         reportCandidates?.Invoke(candidates.GetArrayLength());
-        if (scope == ThemeRoles.None) return ValidCandidates(candidates).Take(3).ToArray();
-        return ThemeSongs(answer.RootElement, scope, true, reject);
+        return DecodeRows(answer.RootElement, scope, supplied, reject);
+    }
+
+    private static Candidate[] DecodeRows(JsonElement root, ThemeRoles scope, LibraryHit[]? supplied, Action<int, string>? reject)
+    {
+        var rows = scope == ThemeRoles.None
+            ? ValidCandidates(root.GetProperty("candidates"), supplied).Take(3).ToArray()
+            : ThemeSongs(root, scope, true, reject);
+        return supplied is { Length: > 0 } ? rows.Select(c => WithLibraryTitle(c, supplied)).ToArray() : rows;
+    }
+
+    // A complete, sourced row can start a speculative library lookup. Only the final response
+    // can publish search results or populate the durable cache. Bound all preview work separately.
+    private sealed class PreviewReader(ThemeRoles scope, LibraryHit[]? supplied, CandidateFeed feed)
+    {
+        private readonly StringBuilder _text = new();
+        private int _published, _checks;
+        internal void Append(string delta)
+        {
+            if (_checks >= 128 || _text.Length + delta.Length > 65536) { _checks = 128; return; }
+            int start = _text.Length;
+            _text.Append(delta);
+            if (!delta.Contains('}')) return;
+            var text = _text.ToString();
+            int first = text.IndexOf('{');
+            if (first < 0) return;
+            for (int end = text.IndexOf('}', start); end >= 0 && _checks < 128; end = text.IndexOf('}', end + 1))
+            {
+                if (end < first) continue;
+                _checks++;
+                // Closing brackets are a probe only. Escapes, nested objects and incomplete rows
+                // must still pass JSON parsing and the same song/role/source rules as final rows.
+                try
+                {
+                    using var doc = JsonDocument.Parse(text[first..(end + 1)] + "]}");
+                    if (!doc.RootElement.TryGetProperty("candidates", out var array) || array.ValueKind != JsonValueKind.Array) continue;
+                    var rows = DecodeRows(doc.RootElement, scope, supplied, null);
+                    while (_published < rows.Length)
+                    {
+                        var row = rows[_published++];
+                        if (IsWebSource(row.SourceUrl)) feed.Publish(row);
+                    }
+                }
+                catch (JsonException) { /* Not a complete row yet. */ }
+            }
+        }
     }
 
     internal static Candidate[] ParseThemeRecall(JsonElement root, ThemeRoles scope, Action<int, string>? reject = null)
@@ -1040,8 +1269,19 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
         return answer is null ? [] : ValidCandidates(answer.RootElement.GetProperty("candidates")).Take(3).ToArray();
     }
 
-    private static IEnumerable<Candidate> ValidCandidates(JsonElement candidates) =>
-        candidates.EnumerateArray().Where(item => item.ValueKind == JsonValueKind.Object).Select(ReadCandidate)
+    private static Candidate RestoreTitle(JsonElement item, LibraryHit[]? supplied)
+    {
+        var row = ReadCandidate(item);
+        if (row.Title.Length > 0 || row.LibraryIndex is not { } index || supplied is null ||
+            (uint)index >= (uint)supplied.Length || !IsWebSource(row.SourceUrl)) return row;
+        var hit = supplied[index];
+        if (hit.Kind is not ("movie" or "series") || (row.Kind.Length != 0 && row.Kind != hit.Kind)) return row;
+        return new Candidate(hit.Kind, hit.Title, null, hit.Year, null, null, SourceUrl: row.SourceUrl,
+            IdentityUrls: row.IdentityUrls) { LibraryIndex = index };
+    }
+
+    private static IEnumerable<Candidate> ValidCandidates(JsonElement candidates, LibraryHit[]? supplied = null) =>
+        candidates.EnumerateArray().Where(item => item.ValueKind == JsonValueKind.Object).Select(item => RestoreTitle(item, supplied))
             .Where(candidate => candidate.Kind is "movie" or "series" or "song" && !string.IsNullOrWhiteSpace(candidate.Title) &&
                 candidate.Title.Length <= 200 && (candidate.Kind != "song" || candidate.PerformerNames.Any()));
 

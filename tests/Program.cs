@@ -417,6 +417,88 @@ shared.NoteSearch("viewer", "background clue");
 shared.StartShared(shareConfig, "web", "background clue", "viewer", CommittedRun);
 shared.NoteSearch("viewer", "next clue");
 Check(await Task.WhenAny(committed.Task, Task.Delay(500)) != committed.Task, "Keep a background search that was started on purpose.");
+// Four category requests share one task and one trace. Their cancellation must not discard the result.
+var burstTime = System.Diagnostics.Stopwatch.GetTimestamp();
+var inputAt = shared.NoteSearch("screen", "dodgeball");
+var journal = shared.BeginAttempt("screen", Guid.Empty, inputAt, "dodgeball", burstTime);
+var finishWeb = new TaskCompletionSource<Candidate[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+var searchesStarted = 0;
+Task<Candidate[]> SlowWeb(CancellationToken token)
+{
+    Interlocked.Increment(ref searchesStarted);
+    return finishWeb.Task.WaitAsync(token);
+}
+using (var tv = new CancellationTokenSource())
+{
+    var requests = Enumerable.Range(0, 4).Select(i => shared.ShareAsync(shareConfig, "web", "dodgeball", "screen", null, tv.Token,
+        SlowWeb, shared.BeginAttempt("screen", Guid.Empty, inputAt, "dodgeball", burstTime + i))).ToArray();
+    Check(shared.RecentClues() is [{ State: "running", Matches: null, Cached: false }], "One live row during the four requests.");
+    tv.Cancel();
+    try { await Task.WhenAll(requests); throw new InvalidOperationException("Expected canceled waiters."); }
+    catch (OperationCanceledException) { journal.Stop("timeout"); }
+}
+var laterTime = burstTime + 32 * System.Diagnostics.Stopwatch.Frequency;
+var later = shared.BeginAttempt("screen", Guid.Empty, inputAt, "dodgeball", laterTime);
+Check(!ReferenceEquals(journal, later), "Retry after disconnect must have independent client state.");
+finishWeb.SetResult([localChoice]);
+for (var i = 0; i < 100 && journal.Snapshot().State == "running"; i++) await Task.Delay(10);
+Check(journal.Snapshot() is { State: "done", ClientState: "timeout", Matches: null, Candidates.Length: 1, Cached: false },
+    "Completion must update the detached row without reporting a false zero.");
+var replayed = await shared.ShareAsync(shareConfig, "web", "dodgeball", "screen", null, CancellationToken.None, SlowWeb, later);
+later.Match("web", replayed, [], false);
+Check(later.Snapshot().Matches is null, "An unrelated category cannot mark a series as unmatched.");
+var distinctItem = Guid.NewGuid();
+later.Match("web", replayed, [distinctItem], true);
+later.Match("web", replayed, [distinctItem, Guid.NewGuid()], true);
+Check(later.Snapshot() is { Cached: true, Matches: 2, ClientState: "returned", Milliseconds: 0 } && searchesStarted == 1,
+    "A cache hit must count distinct items and leave AI duration at zero.");
+Check(shared.BeginAttempt("screen", Guid.NewGuid(), inputAt, "dodgeball", laterTime) != later &&
+    shared.BeginAttempt("other screen", Guid.Empty, inputAt, "dodgeball", laterTime) != later, "Keep devices and scopes separate.");
+var evicted = new TaskCompletionSource<Candidate[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+var begun = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+var oldRequest = shared.ShareAsync(shareConfig, "web", "detached", "screen", null, CancellationToken.None,
+    _ => { begun.SetResult(); return evicted.Task; });
+await begun.Task.WaitAsync(TimeSpan.FromSeconds(3));
+shared.Forget("detached");
+evicted.SetResult([localChoice]);
+await oldRequest;
+Check((await shared.ShareAsync(shareConfig, "web", "detached", "screen", null, CancellationToken.None,
+    _ => Task.FromResult(Array.Empty<Candidate>()))).Length == 0, "A cleared pending result cannot refill the cache.");
+for (var i = 0; i < 55; i++) shared.BeginAttempt("screen", Guid.Empty, inputAt + i + 1, i.ToString(), laterTime);
+Check(shared.RecentClues().Length == 50, "Bound the recent list.");
+
+// Compact references never select a song or an unrelated slot and require a public source.
+const string compactRow = """{"libraryIndex":0,"sourceUrl":"https://example.org/fruit"}""";
+const string slicedAnswer = """{"candidates":[{"libraryIndex":0,"sourceUrl":"https://example.org/fruit"},{"kind":"movie","title":"Part } Two","sourceUrl":"https://example.org/movie"}]}""";
+using var compactResponse = Response("completed", slicedAnswer);
+var restored = AiClient.ParseResponse(compactResponse.RootElement, supplied: localRows);
+Check(restored.Length == 2 && restored[0] is { Title: "果實大師", Year: 2024, Kind: "series" }, "Restore a verified local reference.");
+foreach (var badRow in new[] { """{"libraryIndex":0}""", compactRow.Replace(":0", ":-1"), compactRow.Replace(":0", ":1"),
+    compactRow.Replace("https:", "file:"), compactRow.Replace("{", "{\"kind\":\"movie\",") })
+{
+    using var invalidIndex = Response("completed", "{\"candidates\":[" + badRow + "]}");
+    Check(!AiClient.ParseResponse(invalidIndex.RootElement, supplied: localRows).Any(), "Reject missing evidence or incorrect library references.");
+}
+static string Sse(object value) => "data: " + JsonSerializer.Serialize(value) + "\n\n";
+var eventHead = Sse(new { type = "response.web_search_call.completed", item_id = "ws" });
+var deltas = string.Concat(slicedAnswer.Chunk(3).Select(chunk => Sse(new { type = "response.output_text.delta", delta = new string(chunk) })));
+var eventEnd = Sse(new { type = "response.completed", response = compactResponse.RootElement });
+var streamFeed = new CandidateFeed();
+var streamedRows = new List<Candidate>();
+using var feedObserver = streamFeed.Subscribe(streamedRows.Add);
+using (var broken = new MemoryStream(Encoding.UTF8.GetBytes(eventHead + deltas + Sse(new { type = "response.incomplete" }))))
+{
+    try { await AiClient.ParseEventStreamAsync(broken, default, supplied: localRows, feed: streamFeed); throw new InvalidOperationException("An incomplete stream succeeded."); }
+    catch (MediaClueException) { }
+}
+Check(streamedRows.Select(c => c.Title).SequenceEqual(restored.Select(c => c.Title)), "Start only complete rows before the final event, even across escaped fragments.");
+var replayCount = 0;
+using (streamFeed.Subscribe(_ => replayCount++)) Check(replayCount == 2, "Late categories see verified rows too.");
+using (var beforeSearch = new MemoryStream(Encoding.UTF8.GetBytes(deltas + eventHead + eventEnd)))
+{
+    var finalRows = await AiClient.ParseEventStreamAsync(beforeSearch, default, supplied: localRows, feed: streamFeed);
+    Check(streamedRows.Count == 2 && finalRows.Length == 2, "Never prefetch before web verification finishes.");
+}
 Console.WriteLine("Media Clue smoke checks passed.");
 
 sealed class TestLifetime : IHostApplicationLifetime, IDisposable

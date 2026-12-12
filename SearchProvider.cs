@@ -81,23 +81,26 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
             ParentId = parent, Recursive = true, IncludeItemTypes = [BaseItemKind.Audio], ItemIds = ids,
             MediaTypes = query.MediaTypes ?? [], EnableTotalRecordCount = false
         }, allowExternalContent: false);
-        void Note(string route, Candidate[] found, int matched, MediaClueException? error = null) =>
-            ai.Record(new ClueRecord(DateTimeOffset.UtcNow, clue, route, ClueRecord.Describe(found), ClueRecord.SourcesOf(found), matched,
-            (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, error?.Message, error?.EnglishMessage));
+        var observedAt = ai.NoteSearch(owner, clue);
+        SearchAttempt? attempt = null;
+        SearchAttempt Trace() => attempt ??= ai.BeginAttempt(owner, parent, observedAt, clue, started);
+        void Note(string route, Candidate[] found, SearchResult[] hits) =>
+            Trace().Match(route, found, hits.Select(x => x.ItemId), hits.Length != 0 || found.Length == 0 ||
+                found.Any(c => kinds.Contains(KindOf(c)) && (query.MediaTypes is not { Length: > 0 } ||
+                    query.MediaTypes.Any(t => t.ToString().Equals(c.Kind == "song" ? "Audio" : "Video", StringComparison.OrdinalIgnoreCase)))));
         async Task<SearchResult[]> RecallMatchesAsync(Candidate[] recalled)
         {
             var matches = await LookupAsync(database, query, recalled, kinds, ReadVisible, ReadByProviderId, ct);
             var hits = matches.Take(Math.Clamp(query.Limit ?? 12, 1, 30)).ToArray();
             if (hits.Length > 0)
             {
-                Note("knowledge", recalled, hits.Length);
+                Note("knowledge", recalled, hits);
                 logger.LogInformation("Media Clue {Search} request {Request}: knowledge pass found {MatchCount} library matches.",
                     reference, request, hits.Length);
             }
             return hits;
         }
 
-        var observedAt = ai.NoteSearch(owner, clue);
         try
         {
             if (await HasLibraryResultsAsync(database, query, id, clue, themes, ReadVisible, ct)) return [];
@@ -106,6 +109,7 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
             var cachedRecall = allowRecall ? ai.CachedRecall(config, clue) : null;
             if (cachedRecall is { Length: > 0 } && ai.IsLatest(owner, observedAt))
             {
+                Trace().Cache(cachedRecall);
                 var hits = await RecallMatchesAsync(cachedRecall);
                 if (hits.Length > 0) return hits;
             }
@@ -118,6 +122,7 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
                 return [];
             }
 
+            var trace = Trace();
             var aiStarted = Stopwatch.GetTimestamp();
             var limit = AiClient.WaitLimit(config);
             TimeSpan? Remaining()
@@ -132,7 +137,7 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
             var seasonRequest = themes ? ReadSeasonRequest(clue) : default;
             if (allowRecall && cachedRecall is null)
             {
-                var recalled = await RecallAsync(config, clue, owner, Remaining(), reference, request, ct);
+                var recalled = await RecallAsync(config, clue, owner, Remaining(), reference, request, ct, trace);
                 if (recalled.Length > 0)
                 {
                     var hits = await RecallMatchesAsync(recalled);
@@ -152,12 +157,41 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
                     SeriesNames = [.. (c.SeriesNames ?? []), series]
                 }).ToArray();
             }
+            // Share only raw title lookups inside this category request. The final pass still checks
+            // visibility, provider IDs, version, artist, season and ranking from the complete response.
+            var early = new Dictionary<(BaseItemKind, string), Task<IReadOnlyList<SearchResult>>>();
+            using var previewLifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var previewToken = previewLifetime.Token;
+            var slots = new SemaphoreSlim(4);
+            async Task<IReadOnlyList<SearchResult>> FetchAsync(BaseItemKind kind, string alias)
+            {
+                await slots.WaitAsync(previewToken);
+                try { return await SearchAliasAsync(database, query, kind, alias, previewToken); }
+                finally { slots.Release(); }
+            }
+            void Preview(Candidate row)
+            {
+                if (previewToken.IsCancellationRequested || row.SelectedTrackId.HasValue || !kinds.Contains(KindOf(row)) ||
+                    (themes && !KeepRequestedSeason([row], seasonRequest).Any())) return;
+                lock (early)
+                {
+                    foreach (var name in row.Names)
+                    {
+                        var key = (KindOf(row), name);
+                        if (early.Count >= 64 || early.ContainsKey(key)) continue;
+                        var task = Task.Run(() => FetchAsync(key.Item1, name), previewToken);
+                        early.Add(key, task);
+                        _ = task.ContinueWith(t => { _ = t.Exception; }, CancellationToken.None,
+                            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                    }
+                }
+            }
             async Task<SearchResult[]> MatchAsync(Candidate[] rows, string pass)
             {
                 if (rows.Length == 0) return [];
                 var matches = await LookupAsync(database, query, rows, kinds, ReadVisible, ReadByProviderId, ct, ReadTracks,
                     (position, reason) => logger.LogInformation("Media Clue {Search} request {Request}: {Pass} candidate {Position} excluded ({Reason}).",
-                        reference, request, pass, position, reason));
+                        reference, request, pass, position, reason), pass == "web" ? early : null);
                 return matches.Take(limitCount).ToArray();
             }
             async Task<SearchResult[]> QuickAsync(Candidate[] rows)
@@ -166,7 +200,7 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
                 var hits = await MatchAsync(quick, "quick");
                 if (hits.Length > 0)
                 {
-                    Note("quick", quick, hits.Length);
+                    Note("quick", quick, hits);
                     logger.LogInformation("Media Clue {Search} request {Request}: quick theme pass found {MatchCount} library matches.",
                         reference, request, hits.Length);
                 }
@@ -174,17 +208,21 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
             }
             if (findHints is not null && !webReady)
             {
-                ai.Prefetch(config, id, clue, owner, reference, request, findHints, lookup);
-                var hits = await QuickAsync(await RecallThemesAsync(config, id, clue, owner, Remaining(), reference, request, findHints, lookup?.ParentId, ct));
+                ai.Prefetch(config, id, clue, owner, reference, request, findHints, lookup, trace);
+                var hits = await QuickAsync(await RecallThemesAsync(config, id, clue, owner, Remaining(), reference, request, findHints, lookup?.ParentId, ct, trace));
                 if (hits.Length > 0) return hits;
             }
             // A later category may be the first one that can display songs. Reuse the existing quick
             // answer only after a web miss or failure, without starting a second AI request.
             Candidate[] Fallback() => findHints is null ? [] : ai.CachedThemes(config, id, lookup?.ParentId, clue);
             Candidate[] candidates;
+            SearchResult[] results;
+            long matchStart;
             try
             {
-                candidates = Prepare(await ai.ResolveAsync(config, id, clue, owner, Remaining(), ct, reference, request, findHints, lookup), "web");
+                candidates = Prepare(await ai.ResolveAsync(config, id, clue, owner, Remaining(), ct, reference, request, findHints, lookup, trace, Preview), "web");
+                matchStart = Stopwatch.GetTimestamp();
+                results = await MatchAsync(candidates, "web");
             }
             catch (MediaClueException) when (findHints is not null)
             {
@@ -192,31 +230,35 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
                 if (hits.Length > 0) return hits;
                 throw;
             }
-            var matchStart = Stopwatch.GetTimestamp();
-            var results = await MatchAsync(candidates, "web");
+            finally { previewLifetime.Cancel(); }
             if (results.Length == 0 && Fallback() is { Length: > 0 } cached)
             {
                 var hits = await QuickAsync(cached);
                 if (hits.Length > 0) return hits;
             }
-            Note("web", candidates, results.Length);
+            Note("web", candidates, results);
             logger.LogInformation("Media Clue {Search} request {Request}: {CandidateCount} accepted AI candidates, {MatchCount} library matches in {Milliseconds:F0} ms.",
                 reference, request, candidates.Length, results.Length, Stopwatch.GetElapsedTime(matchStart).TotalMilliseconds);
             return results;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
+            var reason = !ai.IsLatest(owner, observedAt) ? "replaced" :
+                client.Equals("Jellyfin for Android TV", StringComparison.OrdinalIgnoreCase) &&
+                Stopwatch.GetElapsedTime(started).TotalSeconds is >= 27 and <= 35 ? "timeout" : "canceled";
+            attempt?.Stop(reason);
             logger.LogInformation("Media Clue {Search} request {Request}: search request canceled before returning results.", reference, request);
             return [];
         }
         catch (MediaClueException ex)
         {
-            Note("error", [], 0, ex);
+            if (attempt?.Snapshot().ClientState != "limit") attempt?.Stop("failed", ex);
             logger.LogInformation("Media Clue {Search} request {Request}: could not return AI results. {Reason}", reference, request, ex.EnglishMessage);
             return [];
         }
         catch (Exception ex)
         {
+            attempt?.Stop("failed");
             logger.LogWarning("Media Clue {Search} request {Request}: search failed ({Type}); using regular Jellyfin search.",
                 reference, request, ex.GetType().Name);
             return [];
@@ -224,9 +266,9 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
     }
 
     private async Task<Candidate[]> RecallAsync(PluginConfiguration config, string clue, string owner, TimeSpan? wait,
-        string reference, string request, CancellationToken ct)
+        string reference, string request, CancellationToken ct, SearchAttempt trace)
     {
-        try { return await ai.RecallAsync(config, clue, owner, wait, ct, reference, request); }
+        try { return await ai.RecallAsync(config, clue, owner, wait, ct, reference, request, trace); }
         catch (MediaClueException ex)
         {
             logger.LogDebug("Media Clue {Search} request {Request}: knowledge pass unavailable; using web search. {Reason}", reference, request, ex.EnglishMessage);
@@ -235,9 +277,9 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
     }
 
     private async Task<Candidate[]> RecallThemesAsync(PluginConfiguration config, Guid userId, string clue, string owner, TimeSpan? wait,
-        string reference, string request, Func<CancellationToken, Task<LibraryTrackHint[]>> findHints, Guid? libraryScope, CancellationToken ct)
+        string reference, string request, Func<CancellationToken, Task<LibraryTrackHint[]>> findHints, Guid? libraryScope, CancellationToken ct, SearchAttempt trace)
     {
-        try { return await ai.RecallThemesAsync(config, userId, clue, owner, wait, ct, reference, request, findHints, libraryScope); }
+        try { return await ai.RecallThemesAsync(config, userId, clue, owner, wait, ct, reference, request, findHints, libraryScope, trace); }
         catch (MediaClueException ex)
         {
             logger.LogDebug("Media Clue {Search} request {Request}: quick theme pass unavailable; waiting for web verification. {Reason}", reference, request, ex.EnglishMessage);
@@ -454,10 +496,18 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
             (!themes || Same(clue, item.Name) || Same(clue, item.OriginalTitle)));
     }
 
+    private static Task<IReadOnlyList<SearchResult>> SearchAliasAsync(ISearchProvider database, SearchProviderQuery query,
+        BaseItemKind kind, string alias, CancellationToken ct) => database.SearchAsync(new SearchProviderQuery
+    {
+        SearchTerm = alias, UserId = query.UserId, ParentId = query.ParentId,
+        IncludeItemTypes = [kind], MediaTypes = query.MediaTypes, Limit = 12
+    }, ct);
+
     private static async Task<List<SearchResult>> LookupAsync(ISearchProvider database, SearchProviderQuery query,
         Candidate[] candidates, BaseItemKind[] kinds, Func<Guid, BaseItem?> readVisible,
         Func<BaseItemKind, Dictionary<string, string>, IReadOnlyList<BaseItem>> readByProviderId, CancellationToken ct,
-        Func<Guid[], IReadOnlyList<BaseItem>>? readTracks = null, Action<int, string>? reject = null)
+        Func<Guid[], IReadOnlyList<BaseItem>>? readTracks = null, Action<int, string>? reject = null,
+        Dictionary<(BaseItemKind, string), Task<IReadOnlyList<SearchResult>>>? early = null)
     {
         var eligible = candidates.Select((candidate, index) => (Candidate: candidate, Index: index, Kind: KindOf(candidate)))
             .Where(job => kinds.Contains(job.Kind))
@@ -490,11 +540,13 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
             async (j, token) =>
             {
                 var job = jobs[j];
-                var hits = await database.SearchAsync(new SearchProviderQuery
+                IReadOnlyList<SearchResult>? hits = null;
+                if (early is not null && early.TryGetValue((job.Kind, job.Alias), out var task))
                 {
-                    SearchTerm = job.Alias, UserId = query.UserId, ParentId = query.ParentId,
-                    IncludeItemTypes = [job.Kind], MediaTypes = query.MediaTypes, Limit = 12
-                }, token);
+                    try { hits = await task.WaitAsync(token); }
+                    catch (Exception) when (!token.IsCancellationRequested) { /* Retry a failed preview once below. */ }
+                }
+                hits ??= await SearchAliasAsync(database, query, job.Kind, job.Alias, token);
                 hasRows[j] = hits.Any();
                 found[j] = hits.Select(hit => readVisible(hit.ItemId)).OfType<BaseItem>()
                     .Where(item => !ConflictingProviderId(item, job.ProviderIds) && Matches(job.Candidate, item)).ToArray();

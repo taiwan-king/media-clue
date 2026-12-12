@@ -114,7 +114,7 @@
           enabledHelp: "A successful test turns this on. Save to apply.",
           save: "Save",
           recentTitle: "Recent AI clues",
-          recentHelp: "The last 50 clues sent to AI since the server started: what AI identified, its sources, and whether your library had a match. Kept in memory only. If AI got a clue wrong, clear its result and the next search asks AI again.",
+          recentHelp: "Last 50 searches in memory. Categories share a row. AI time excludes the typing delay. The server estimates TV timeouts from canceled requests. Background results update independently.",
           recentLoad: "Refresh",
           recentEmpty: "No AI clues yet.",
           recentNone: "Nothing identified",
@@ -122,7 +122,25 @@
           recentClue: "Clue",
           recentRoute: "Answered by",
           recentCandidates: "AI identified",
-          recentMatches: "Library matches · time",
+          recentMatches: "Library matches",
+          duration: "AI time",
+          client: "Client request",
+          cache: "Cache",
+          cached: "Hit",
+          fresh: "Miss",
+          unmatched: "Not matched yet",
+          state_running: "Searching…",
+          state_done: "Complete",
+          state_stopped: "Stopped",
+          state_failed: "Failed",
+          client_waiting: "Waiting",
+          client_returned: "Returned",
+          client_replaced: "Query changed",
+          client_canceled: "Canceled",
+          client_timeout: "Likely timed out",
+          client_limit: "Wait limit reached",
+          client_failed: "Failed",
+          recentState: "AI status",
           recentAction: "",
           forget: "Clear result",
           forgotten: "Cleared",
@@ -175,7 +193,7 @@
           enabledHelp: "測試成功會自動勾選，按「儲存」後生效。",
           save: "儲存",
           recentTitle: "最近的 AI 線索",
-          recentHelp: "伺服器啟動後最近 50 個交給 AI 的線索：AI 判斷成什麼、依據的來源，以及館藏有沒有命中。只保存在記憶體。AI 判斷錯誤時，可清除該線索的結果，下次搜尋會重新查詢。",
+          recentHelp: "僅在記憶體保留最近 50 次搜尋。同次搜尋的分類合併顯示，AI 耗時不含輸入等待。電視逾時依取消時間推估，背景查證完成後會更新紀錄。",
           recentLoad: "重新整理",
           recentEmpty: "目前還沒有 AI 線索。",
           recentNone: "沒有辨認出結果",
@@ -183,7 +201,25 @@
           recentClue: "線索",
           recentRoute: "回答方式",
           recentCandidates: "AI 判斷",
-          recentMatches: "館藏命中 · 耗時",
+          recentMatches: "館藏命中",
+          duration: "AI 耗時",
+          client: "用戶端請求",
+          cache: "快取",
+          cached: "命中",
+          fresh: "未命中",
+          unmatched: "尚未配對",
+          state_running: "搜尋中…",
+          state_done: "已完成",
+          state_stopped: "已停止",
+          state_failed: "失敗",
+          client_waiting: "等待中",
+          client_returned: "已回傳",
+          client_replaced: "已改字",
+          client_canceled: "已取消",
+          client_timeout: "疑似逾時",
+          client_limit: "已達等待上限",
+          client_failed: "失敗",
+          recentState: "AI 狀態",
           recentAction: "",
           forget: "清除結果",
           forgotten: "已清除",
@@ -236,7 +272,7 @@
           enabledHelp: "测试成功会自动勾选，点击“保存”后生效。",
           save: "保存",
           recentTitle: "最近的 AI 线索",
-          recentHelp: "服务器启动后最近 50 个交给 AI 的线索：AI 识别成什么、依据的来源，以及媒体库是否命中。只保存在内存中。AI 判断错误时，可清除该线索的结果，下次搜索会重新查询。",
+          recentHelp: "仅在内存中保留最近 50 次搜索。各分类合并显示，AI 耗时不含输入等待。电视超时根据取消时间估算，后台验证完成后会更新记录。",
           recentLoad: "刷新",
           recentEmpty: "目前还没有 AI 线索。",
           recentNone: "没有识别出结果",
@@ -244,7 +280,25 @@
           recentClue: "线索",
           recentRoute: "回答方式",
           recentCandidates: "AI 识别",
-          recentMatches: "媒体库命中 · 耗时",
+          recentMatches: "媒体库命中",
+          duration: "AI 耗时",
+          client: "客户端请求",
+          cache: "缓存",
+          cached: "命中",
+          fresh: "未命中",
+          unmatched: "尚未匹配",
+          state_running: "搜索中…",
+          state_done: "已完成",
+          state_stopped: "已停止",
+          state_failed: "失败",
+          client_waiting: "等待中",
+          client_returned: "已返回",
+          client_replaced: "已改词",
+          client_canceled: "已取消",
+          client_timeout: "疑似超时",
+          client_limit: "已达等待上限",
+          client_failed: "失败",
+          recentState: "AI 状态",
           recentAction: "",
           forget: "清除结果",
           forgotten: "已清除",
@@ -339,16 +393,23 @@
         item.style.verticalAlign = 'top';
         return item;
       }
+      let active = false, timer, requestNumber = 0, rendered = '';
       async function showRecent() {
+        const sequence = ++requestNumber;
         const rows = await request('Recent', null, true);
+        if (!active || sequence !== requestNumber) return;
+        const signature = JSON.stringify(rows);
+        if (signature === rendered) return;
+        rendered = signature;
         if (!rows.length) { recent.textContent = t('recentEmpty'); return; }
         const table = document.createElement('table');
         table.style.borderCollapse = 'collapse';
         const head = table.createTHead().insertRow();
-        for (const key of ['recentTime', 'recentClue', 'recentRoute', 'recentCandidates', 'recentMatches', 'recentAction']) {
+        for (const key of ['recentTime', 'recentClue', 'recentRoute', 'recentState', 'recentCandidates', 'duration', 'recentMatches', 'client', 'cache', 'recentAction']) {
           const label = document.createElement('th');
           label.textContent = t(key);
           label.style.textAlign = 'start';
+          label.style.whiteSpace = 'nowrap';
           label.style.padding = '.3em .6em';
           head.append(label);
         }
@@ -358,14 +419,20 @@
           cell(row, new Date(read(item, 'Time')).toLocaleString());
           cell(row, read(item, 'Clue'));
           cell(row, t('route_' + read(item, 'Route')) || read(item, 'Route'));
+          const state = read(item, 'State') || 'done';
+          cell(row, t('state_' + state) || state);
           const error = language === 'en' ? read(item, 'ErrorEn') : read(item, 'Error');
-          const found = cell(row, error || (read(item, 'Candidates') || []).join('\n') || t('recentNone'));
+          const found = cell(row, error || (read(item, 'Candidates') || []).join('\n') ||
+            (state === 'done' ? t('recentNone') : '—'));
+          found.style.minWidth = '12em';
+          found.style.overflowWrap = 'anywhere';
           found.style.whiteSpace = 'pre-line';
           for (const url of read(item, 'Sources') || []) {
             if (!/^https?:\/\//i.test(url)) continue;
             const link = document.createElement('a');
             link.href = url;
-            link.textContent = url;
+            link.textContent = url.split('/')[2] || url;
+            link.title = url;
             link.target = '_blank';
             link.rel = 'noopener noreferrer';
             link.style.display = 'block';
@@ -375,7 +442,12 @@
             link.style.opacity = '0.85';
             found.append(link);
           }
-          cell(row, String(read(item, 'Matches')) + ' · ' + (read(item, 'Milliseconds') / 1000).toFixed(1) + ' s');
+          const matches = read(item, 'Matches');
+          const cached = read(item, 'Cached');
+          cell(row, cached ? '—' : ((read(item, 'Milliseconds') || 0) / 1000).toFixed(1) + ' s');
+          cell(row, matches == null ? t('unmatched') : String(matches));
+          cell(row, t('client_' + read(item, 'ClientState')) || '—');
+          cell(row, cached ? t('cached') : t('fresh'));
           const action = cell(row, '');
           const forget = document.createElement('button');
           forget.type = 'button';
@@ -397,8 +469,25 @@
           recentStatus.textContent = error.message;
         }
       }
-      function refreshRecent() { showRecent().catch(error => { recent.textContent = error.message; }); }
+      function refreshRecent() {
+        rendered = '';
+        showRecent().catch(error => { recent.textContent = error.message; });
+      }
+      page.addEventListener('pagehide', () => {
+        active = false;
+        clearInterval(timer);
+        requestNumber++;
+      });
       page.addEventListener('pageshow', () => {
+        active = true;
+        clearInterval(timer);
+        let busy = false;
+        timer = setInterval(async () => {
+          if (busy || document.hidden || !active || recent.contains(document.activeElement)) return;
+          busy = true;
+          try { await showRecent(); } catch { /* Leave the last snapshot visible during reconnects. */ }
+          finally { busy = false; }
+        }, 5000);
         localize();
         load().catch(error => { status.textContent = error.message; });
         refreshRecent();
