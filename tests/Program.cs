@@ -20,6 +20,34 @@ static JsonDocument Response(string status, string text) => JsonDocument.Parse(J
     }
 }));
 
+static JsonElement LibraryCall(string arguments, string? callId = "call_standard", string name = "search_library", int count = 1) =>
+    JsonSerializer.SerializeToElement(new
+    {
+        output = Enumerable.Repeat(new { type = "function_call", name, id = "call_relay", call_id = callId, arguments }, count)
+    });
+const string libraryArgs = """{"kind":"series","terms":["果實","果實","Fruit Master"]}""";
+Check(AiClient.ReadLibraryCall(LibraryCall(libraryArgs)) is { CallId: "call_standard", Kind: "series" } lookupCall &&
+    lookupCall.Terms.SequenceEqual(new[] { "果實", "Fruit Master" }), "Prefer the real call_id and deduplicate terms.");
+Check(AiClient.ReadLibraryCall(LibraryCall(libraryArgs, null))?.CallId == "call_relay", "Support relays that return only id.");
+Check(AiClient.ReadLibraryCall(LibraryCall(libraryArgs, name: "other")) is null &&
+    AiClient.ReadLibraryCall(LibraryCall(libraryArgs, count: 2)) is null, "Reject unknown and repeated calls.");
+foreach (var invalid in new[]
+{
+    "{", "null", """{"kind":"other","terms":["movie"]}""", """{"kind":"movie","terms":["**"]}""",
+    """{"kind":"movie","terms":["title"],"userId":"other"}""", """{"kind":"song","terms":[]}""",
+    """{"kind":"any","terms":["aa","bb","cc","dd","ee","ff","gg"]}"""
+}) Check(AiClient.ReadLibraryCall(LibraryCall(invalid)) is null, "Reject malformed or unbounded library requests.");
+using var localResponse = Response("completed", """
+    {"candidates":[{"kind":"series","title":"Foreign fruit show","libraryIndex":0,"year":2025}]}
+    """);
+var localChoice = AiClient.ParseResponse(localResponse.RootElement).Single();
+LibraryHit[] localRows = [new("series", "果實大師", "", 2024, [], "")];
+Check(AiClient.WithLibraryTitle(localChoice, localRows).Names.Contains("果實大師"), "Retain a confirmed localized title despite a year difference.");
+Check(!AiClient.WithLibraryTitle(localChoice with { Kind = "movie" }, localRows).Names.Contains("果實大師") &&
+    !AiClient.WithLibraryTitle(localChoice with { LibraryIndex = -1 }, localRows).Names.Contains("果實大師") &&
+    !AiClient.WithLibraryTitle(localChoice with { LibraryIndex = 1 }, localRows).Names.Contains("果實大師"),
+    "Do not attach unrelated or out-of-range library rows.");
+
 using var proven = Response("completed", """
     {"candidates":[{"kind":"movie","title":"The Martian","aliases":["絕地救援"],"year":2015},
     {"kind":"song","title":"Space Oddity","artist":"David Bowie"},
