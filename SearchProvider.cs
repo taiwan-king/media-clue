@@ -689,17 +689,10 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
 
     internal static bool WithinSeries(string? local, string series)
     {
-        if (Same(local, series)) return true;
-        if (string.IsNullOrWhiteSpace(local) || string.IsNullOrWhiteSpace(series) || series.Trim().Length < 2) return false;
-        var title = series.Normalize(NormalizationForm.FormKC).Trim();
-        var label = local.Normalize(NormalizationForm.FormKC).Trim();
-        if (label.Length <= title.Length || !label.StartsWith(title, StringComparison.OrdinalIgnoreCase)) return false;
-        // A two-letter abbreviation can introduce a localized title (AB星空), but AB is not a prefix of Able.
-        var next = label[title.Length];
-        return !char.IsLetterOrDigit(next) || IsEastAsian(next) || IsEastAsian(title[^1]);
+        if (string.IsNullOrWhiteSpace(local) || string.IsNullOrWhiteSpace(series)) return false;
+        return Same(local, series) || local.Normalize(NormalizationForm.FormKC)
+            .Contains(series.Normalize(NormalizationForm.FormKC).Trim(), StringComparison.OrdinalIgnoreCase);
     }
-
-    private static bool IsEastAsian(char c) => c is >= '\u3040' and <= '\u30ff' or >= '\u3400' and <= '\u9fff' or >= '\uac00' and <= '\ud7af';
 
     // Jellyfin's ordinary search discards punctuation. Never compare two empty alphanumeric keys.
     internal static string? SymbolKey(string? name)
