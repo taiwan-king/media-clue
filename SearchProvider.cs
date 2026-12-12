@@ -76,6 +76,11 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
                 ParentId = query.ParentId ?? Guid.Empty, Recursive = true, IncludeItemTypes = [kind],
                 MediaTypes = query.MediaTypes ?? [], HasAnyProviderId = ids, Limit = 12, EnableTotalRecordCount = false
             }, allowExternalContent: false);
+        IReadOnlyList<BaseItem> ReadTracks(Guid[] ids) => library.GetItemList(new InternalItemsQuery(user)
+        {
+            ParentId = parent, Recursive = true, IncludeItemTypes = [BaseItemKind.Audio], ItemIds = ids,
+            MediaTypes = query.MediaTypes ?? [], EnableTotalRecordCount = false
+        }, allowExternalContent: false);
         void Note(string route, Candidate[] found, int matched, MediaClueException? error = null) =>
             ai.Record(new ClueRecord(DateTimeOffset.UtcNow, clue, route, ClueRecord.Describe(found), ClueRecord.SourcesOf(found), matched,
             (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, error?.Message, error?.EnglishMessage));
@@ -123,8 +128,8 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
                 return left > TimeSpan.Zero ? left : TimeSpan.Zero;
             }
 
-            logger.LogInformation("Media Clue {Search} request {Request}: {Client} {ClientVersion}, item types {ItemTypes}, limited to library {Scoped}.",
-                reference, request, client, version, string.Join(",", kinds), query.ParentId is { } parentId && parentId != Guid.Empty);
+            logger.LogInformation("Media Clue {Search} request {Request}: {Client} {ClientVersion}, item types {ItemTypes}, media {Media}, limited to library {Scoped}.",
+                reference, request, client, version, string.Join(",", kinds), string.Join(",", (query.MediaTypes ?? []).Select(t => t.ToString())), query.ParentId is { } parentId && parentId != Guid.Empty);
             if (!themes && config.ParallelWebSearch && !webReady)
                 ai.Prefetch(config, id, clue, owner, reference, request, null, lookup);
             var seasonRequest = themes ? ReadSeasonRequest(clue) : default;
@@ -137,38 +142,66 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
                     if (hits.Length > 0) return hits;
                 }
             }
-            if (themes && findHints is not null && series is not null && !webReady)
-            {
-                // Start the complete, web-verified search now and classify the related library recordings meanwhile.
-                // The verified list replaces this quick answer on the next search for the clue.
-                ai.Prefetch(config, id, clue, owner, reference, request, findHints, lookup);
-                var quick = KeepRequestedSeason(await RecallThemesAsync(config, id, clue, owner, Remaining(), reference, request, findHints, lookup?.ParentId, ct), seasonRequest);
-                if (quick.Length > 0)
-                {
-                    var labeled = quick.Select(candidate => candidate with
-                    {
-                        SeriesNames = [.. (candidate.SeriesNames ?? []), series]
-                    }).ToArray();
-                    var known = await LookupAsync(database, query, labeled, kinds, ReadVisible, ReadByProviderId, ct);
-                    if (known.Count > 0)
-                    {
-                        var hits = known.Take(Math.Max(1, query.Limit ?? int.MaxValue)).ToArray();
-                        Note("quick", quick, hits.Length);
-                        logger.LogInformation("Media Clue {Search} request {Request}: quick theme pass found {MatchCount} library matches; full verification continues in the background.",
-                            reference, request, hits.Length);
-                        return hits;
-                    }
-                }
-            }
-            var candidates = KeepRequestedSeason(await ai.ResolveAsync(config, id, clue, owner, Remaining(), ct, reference, request, findHints, lookup), seasonRequest);
-            if (series is not null) candidates = candidates.Select(candidate => candidate with
-            {
-                SeriesNames = [.. (candidate.SeriesNames ?? []), series]
-            }).ToArray();
-            var matchStart = Stopwatch.GetTimestamp();
-            var matches = await LookupAsync(database, query, candidates, kinds, ReadVisible, ReadByProviderId, ct);
             var limitCount = themes ? Math.Max(1, query.Limit ?? int.MaxValue) : Math.Clamp(query.Limit ?? 12, 1, 30);
-            var results = matches.Take(limitCount).ToArray();
+            Candidate[] Prepare(Candidate[] rows, string pass)
+            {
+                if (!themes) return rows;
+                var selected = KeepRequestedSeason(rows, seasonRequest);
+                foreach (var row in rows.Except(selected))
+                    logger.LogInformation("Media Clue {Search} request {Request}: {Pass} candidate {Position} excluded (season-or-cour).",
+                        reference, request, pass, row.Position);
+                return series is null ? selected : selected.Select(c => c with
+                {
+                    SeriesNames = [.. (c.SeriesNames ?? []), series]
+                }).ToArray();
+            }
+            async Task<SearchResult[]> MatchAsync(Candidate[] rows, string pass)
+            {
+                if (rows.Length == 0) return [];
+                var matches = await LookupAsync(database, query, rows, kinds, ReadVisible, ReadByProviderId, ct, ReadTracks,
+                    (position, reason) => logger.LogInformation("Media Clue {Search} request {Request}: {Pass} candidate {Position} excluded ({Reason}).",
+                        reference, request, pass, position, reason));
+                return matches.Take(limitCount).ToArray();
+            }
+            async Task<SearchResult[]> QuickAsync(Candidate[] rows)
+            {
+                var quick = Prepare(rows, "quick");
+                var hits = await MatchAsync(quick, "quick");
+                if (hits.Length > 0)
+                {
+                    Note("quick", quick, hits.Length);
+                    logger.LogInformation("Media Clue {Search} request {Request}: quick theme pass found {MatchCount} library matches.",
+                        reference, request, hits.Length);
+                }
+                return hits;
+            }
+            if (findHints is not null && !webReady)
+            {
+                ai.Prefetch(config, id, clue, owner, reference, request, findHints, lookup);
+                var hits = await QuickAsync(await RecallThemesAsync(config, id, clue, owner, Remaining(), reference, request, findHints, lookup?.ParentId, ct));
+                if (hits.Length > 0) return hits;
+            }
+            // A later category may be the first one that can display songs. Reuse the existing quick
+            // answer only after a web miss or failure, without starting a second AI request.
+            Candidate[] Fallback() => findHints is null ? [] : ai.CachedThemes(config, id, lookup?.ParentId, clue);
+            Candidate[] candidates;
+            try
+            {
+                candidates = Prepare(await ai.ResolveAsync(config, id, clue, owner, Remaining(), ct, reference, request, findHints, lookup), "web");
+            }
+            catch (MediaClueException) when (findHints is not null)
+            {
+                var hits = await QuickAsync(Fallback());
+                if (hits.Length > 0) return hits;
+                throw;
+            }
+            var matchStart = Stopwatch.GetTimestamp();
+            var results = await MatchAsync(candidates, "web");
+            if (results.Length == 0 && Fallback() is { Length: > 0 } cached)
+            {
+                var hits = await QuickAsync(cached);
+                if (hits.Length > 0) return hits;
+            }
             Note("web", candidates, results.Length);
             logger.LogInformation("Media Clue {Search} request {Request}: {CandidateCount} accepted AI candidates, {MatchCount} library matches in {Milliseconds:F0} ms.",
                 reference, request, candidates.Length, results.Length, Stopwatch.GetElapsedTime(matchStart).TotalMilliseconds);
@@ -311,7 +344,7 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
                 if (category is null || themes && category != "song") continue;
                 var track = item as Audio;
                 found.Add(new LibraryHit(category, Short(item.Name), Short(item.OriginalTitle), item.ProductionYear,
-                    track?.Artists.Take(4).Select(Short).ToArray() ?? [], Short(track?.Album)));
+                    track?.Artists.Take(4).Select(Short).ToArray() ?? [], Short(track?.Album), item.Id));
                 if (found.Count == LibraryHit.Limit) return found.ToArray();
             }
         }
@@ -347,7 +380,7 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
                     if (library.GetItemById<Audio>(track.Id, user) is not { } audio ||
                         string.IsNullOrWhiteSpace(audio.Name) || !seen.Add(audio.Id)) continue;
                     hints.Add(new LibraryTrackHint(Short(audio.Name), audio.Artists.Where(artist => !string.IsNullOrWhiteSpace(artist))
-                        .Take(4).Select(Short).ToArray(), Short(album.Name)));
+                        .Take(4).Select(Short).ToArray(), Short(album.Name), audio.Id));
                     if (hints.Count == 16) break;
                 }
             }
@@ -364,7 +397,7 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
                     seen.Contains(audio.Id) || !NamedForSeries(audio, series)) continue;
                 seen.Add(audio.Id);
                 hints.Add(new LibraryTrackHint(Short(audio.Name), audio.Artists.Where(artist => !string.IsNullOrWhiteSpace(artist))
-                    .Take(4).Select(Short).ToArray(), Short(audio.Album ?? string.Empty)));
+                    .Take(4).Select(Short).ToArray(), Short(audio.Album ?? string.Empty), audio.Id));
             }
             return hints.ToArray();
         }
@@ -376,7 +409,8 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
     }
 
     private static BaseItemKind[] EligibleKinds(SearchProviderQuery query, bool themes) => Supported.Where(kind =>
-        (!themes || kind == BaseItemKind.Audio) &&
+        (!themes || (kind == BaseItemKind.Audio && (query.MediaTypes is not { Length: > 0 } ||
+            query.MediaTypes.Any(type => string.Equals(type.ToString(), "Audio", StringComparison.OrdinalIgnoreCase))))) &&
         (query.IncludeItemTypes.Length > 0 ? query.IncludeItemTypes.Contains(kind) : !query.ExcludeItemTypes.Contains(kind))).ToArray();
 
     internal static string? GetClue(string? input, bool auto)
@@ -425,16 +459,36 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
 
     private static async Task<List<SearchResult>> LookupAsync(ISearchProvider database, SearchProviderQuery query,
         Candidate[] candidates, BaseItemKind[] kinds, Func<Guid, BaseItem?> readVisible,
-        Func<BaseItemKind, Dictionary<string, string>, IReadOnlyList<BaseItem>> readByProviderId, CancellationToken ct)
+        Func<BaseItemKind, Dictionary<string, string>, IReadOnlyList<BaseItem>> readByProviderId, CancellationToken ct,
+        Func<Guid[], IReadOnlyList<BaseItem>>? readTracks = null, Action<int, string>? reject = null)
     {
         var eligible = candidates.Select((candidate, index) => (Candidate: candidate, Index: index, Kind: KindOf(candidate)))
             .Where(job => kinds.Contains(job.Kind))
             .Select(job => (job.Candidate, job.Index, job.Kind, ProviderIds: ReadProviderIds(job.Candidate)))
             .ToArray();
-        // Collect exact ID and independent title hits, then deduplicate across sources and aliases.
-        var jobs = eligible.SelectMany(job => job.Candidate.Names.Select(alias =>
+        // Recheck the actual recordings against current access and scope in one query. A temporary index
+        // cannot override a changed title, a conflicting recording ID or an explicit cover performer.
+        var selectedIds = eligible.Where(job => job.Kind == BaseItemKind.Audio).Select(job => job.Candidate.SelectedTrackId)
+            .OfType<Guid>().Distinct().ToArray();
+        var selected = new Dictionary<int, Audio>();
+        var reasons = new Dictionary<int, string>();
+        if (selectedIds.Length > 0 && readTracks is not null)
+        {
+            ct.ThrowIfCancellationRequested();
+            var visibleIds = readTracks(selectedIds).Select(item => item.Id).ToHashSet();
+            foreach (var job in eligible)
+            {
+                if (job.Candidate.SelectedTrackId is not { } id || job.Kind != BaseItemKind.Audio) continue;
+                if (!visibleIds.Contains(id) || readVisible(id) is not Audio audio) reasons[job.Index] = "outside-visible-scope";
+                else if (ConflictingProviderId(audio, job.ProviderIds)) reasons[job.Index] = "recording-id-conflict";
+                else if (!Matches(job.Candidate, audio)) reasons[job.Index] = "title-or-performer-conflict";
+                else selected.Add(job.Index, audio);
+            }
+        }
+        var jobs = eligible.Where(job => !selected.ContainsKey(job.Index)).SelectMany(job => job.Candidate.Names.Select(alias =>
             (job.Candidate, job.Index, job.Kind, job.ProviderIds, Alias: alias))).ToArray();
         var found = new BaseItem[jobs.Length][];
+        var hasRows = new bool[jobs.Length];
         await Parallel.ForEachAsync(Enumerable.Range(0, jobs.Length), new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = ct },
             async (j, token) =>
             {
@@ -444,19 +498,23 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
                     SearchTerm = job.Alias, UserId = query.UserId, ParentId = query.ParentId,
                     IncludeItemTypes = [job.Kind], MediaTypes = query.MediaTypes, Limit = 12
                 }, token);
+                hasRows[j] = hits.Any();
                 found[j] = hits.Select(hit => readVisible(hit.ItemId)).OfType<BaseItem>()
                     .Where(item => !ConflictingProviderId(item, job.ProviderIds) && Matches(job.Candidate, item)).ToArray();
             });
         var results = new List<SearchResult>();
         var ids = new HashSet<Guid>();
+        var matched = new HashSet<int>();
         void Add(BaseItem item, Candidate candidate, int rank, float identityBoost)
         {
+            matched.Add(rank);
             if (!ids.Add(item.Id)) return;
             var score = Math.Max(75f, 98f - rank) + identityBoost;
             var preferredVersion = item is Audio audio ? Same(candidate.Album, audio.Album) : MatchesEditionYear(candidate, item);
             if (preferredVersion) score += 1f;
             results.Add(new SearchResult(item.Id, Math.Min(100f, score)));
         }
+        foreach (var (index, track) in selected) Add(track, candidates[index], index, 2f);
         foreach (var job in eligible.Where(job => job.ProviderIds.Count > 0))
         {
             ct.ThrowIfCancellationRequested();
@@ -468,8 +526,12 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
         }
         for (var j = 0; j < jobs.Length; j++)
         {
+            if (hasRows[j]) reasons.TryAdd(jobs[j].Index, "metadata-conflict");
             foreach (var item in found[j]) Add(item, jobs[j].Candidate, jobs[j].Index, 0f);
         }
+        foreach (var job in eligible)
+            if (job.Candidate.Position is { } position && !matched.Contains(job.Index))
+                reject?.Invoke(position, reasons.GetValueOrDefault(job.Index, "no-visible-title-or-id"));
         return results.OrderByDescending(result => result.Score).ToList();
     }
 
@@ -526,6 +588,7 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
         if (!candidate.Names.Any(alias => SameTrackTitle(alias, audio.Name) || SameTrackTitle(alias, audio.OriginalTitle))) return false;
         var artists = audio.Artists.Where(artist => !string.IsNullOrWhiteSpace(artist)).ToArray();
         if (artists.Length > 0) return candidate.PerformerNames.Any(name => artists.Any(artist => SameCredit(name, artist)));
+        if (candidate.SelectedTrackId == audio.Id && audio.Id != Guid.Empty) return true;
         if (candidate.PerformerNames.Any(name => audio.AlbumArtists.Any(artist => SameCredit(name, artist)))) return true;
         // Album-wide credits can describe a different track. For untagged tracks, use the verified work or album.
         if (Same(candidate.Album, audio.Album)) return true;
@@ -554,7 +617,7 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
         return !char.IsLetterOrDigit(label[title.Length]) || title[^1] > 127 && label[title.Length] > 127;
     }
 
-    private static bool SameTrackTitle(string title, string? local) => Same(title, local) ||
+    internal static bool SameTrackTitle(string title, string? local) => Same(title, local) ||
         (local is not null && Same(title, TrackNumber.Replace(local.Normalize(NormalizationForm.FormKC), string.Empty)));
 
     private static bool Same(string? left, string? right)
