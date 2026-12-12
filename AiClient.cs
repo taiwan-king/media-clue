@@ -395,7 +395,8 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
         Guess likely release titles and choose up to six short, distinctive search terms, one per array entry.
         Include a meaningful fragment of the clue in its language, particularly a distinctive noun for a vague description.
         Prefer short title stems over long subtitles. Include Traditional and Simplified Chinese, original script and
-        English alternatives when useful. For music, search by track or series title. Do not include OP/ED labels,
+        English alternatives when useful. For music, search by track or series title. Preserve exact punctuation and
+        currency signs in a symbol-only track title. Do not include OP/ED labels,
         seasons, question words, years or search operators. Choose any only if the kind is ambiguous.
         """;
     private const string LibraryVerification = """
@@ -464,7 +465,7 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
     private OutcomeStore? _store;
     private readonly HashSet<SearchSlot> _slots = new();
 
-    internal static string SearchKey(string clue) => string.Join(' ', clue.Normalize(NormalizationForm.FormKC).Trim()
+    internal static string SearchKey(string clue) => SearchProvider.SymbolKey(clue) ?? string.Join(' ', clue.Normalize(NormalizationForm.FormKC).Trim()
         .TrimEnd('?').Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).ToUpperInvariant();
 
     internal static string LogReference(Guid userId, string clue) =>
@@ -914,8 +915,10 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
             var terms = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var value in values.EnumerateArray())
             {
-                if (value.ValueKind != JsonValueKind.String || value.GetString()?.Trim() is not { Length: >= 2 and <= 100 } term ||
-                    term.Any(char.IsControl) || !term.Any(char.IsLetterOrDigit)) return null;
+                if (value.ValueKind != JsonValueKind.String || value.GetString()?.Trim() is not { Length: > 0 and <= 100 } term ||
+                    term.Any(char.IsControl)) return null;
+                var symbolSong = kind is "song" or "any" && SearchProvider.SymbolKey(term) is not null;
+                if (!symbolSong && (term.Length < 2 || !term.Any(char.IsLetterOrDigit))) return null;
                 terms.Add(term);
             }
             return (id, args, kind, terms.ToArray());
