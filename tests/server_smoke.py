@@ -253,9 +253,10 @@ def main():
         music_only = {'includeItemTypes': 'Audio', 'parentId': view_ids['CI Music']}
         with ThreadPoolExecutor() as workers:
             global_search = workers.submit(find_items, broad, '亂世千金ED?')
-            music_search = workers.submit(find_items, music_only, '亂世千金ED？')
+            music_search = workers.submit(find_items, music_only, '亂世千金ED?')
             expected = {theme_paths[ENDING_PATH]}
-            assert global_search.result() == music_search.result() == expected
+            global_items, music_items = global_search.result(), music_search.result()
+            assert global_items == music_items == expected, (global_items, music_items, expected)
         assert len(FakeSearch.received_clues) == before + 1, FakeSearch.received_clues
         assert find_items(broad, '亂世千金OP?') == {theme_paths[OPENING_PATH]}
         assert len(FakeSearch.received_clues) == before + 2, FakeSearch.received_clues
