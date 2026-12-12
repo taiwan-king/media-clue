@@ -422,8 +422,9 @@ def main():
         assert exact == {theme_paths[SYMBOL_DIR + name + '.mp3'] for name in ('currency', 'cover')}, exact
         punctuation = find_items(songs, '!?')
         assert punctuation == {theme_paths[SYMBOL_DIR + 'punctuation.mp3']}, punctuation
-        assert not find_items({'includeItemTypes': 'Audio', 'parentId': view_ids['CI Films']}, '＄・￥・€')
         assert before_symbols == (len(FakeSearch.tool_questions), len(FakeSearch.received_recalls), len(FakeSearch.received_clues))
+        assert not find_items({'includeItemTypes': 'Audio', 'parentId': view_ids['CI Films']}, '＄・￥・€')
+        assert FakeSearch.received_clues.count('＄・￥・€') == 1, 'A scoped literal miss must still use AI.'
         expected_song = {theme_paths[SYMBOL_DIR + 'currency.mp3']}
         matched = find_items(songs, SYMBOL_CLUE)
         assert matched == expected_song, (matched, expected_song, FakeSearch.tool_rows[-1])
