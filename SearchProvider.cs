@@ -85,7 +85,7 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
         var observedAt = ai.NoteSearch(owner, clue);
         try
         {
-            if (await HasLibraryResultsAsync(database, query, id, clue, ReadVisible, ct)) return [];
+            if (await HasLibraryResultsAsync(database, query, id, clue, themes, ReadVisible, ct)) return [];
             var verified = !themes && ai.HasVerifiedOutcome(config, id, clue);
             var cachedRecall = !themes && !verified ? ai.CachedRecall(config, clue) : null;
             if (cachedRecall is { Length: > 0 } && ai.IsLatest(owner, observedAt))
@@ -359,14 +359,16 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
         phrases.Any(phrase => query.Contains(phrase, StringComparison.OrdinalIgnoreCase));
 
     private static async Task<bool> HasLibraryResultsAsync(ISearchProvider database, SearchProviderQuery query, Guid userId,
-        string clue, Func<Guid, BaseItem?> readVisible, CancellationToken ct)
+        string clue, bool themes, Func<Guid, BaseItem?> readVisible, CancellationToken ct)
     {
         // Clients request media categories separately. Use the same library scope for the fast check in each category.
         var hits = await database.SearchAsync(new SearchProviderQuery
         {
             SearchTerm = clue, UserId = userId, ParentId = query.ParentId, IncludeItemTypes = Supported, Limit = 12
         }, ct);
-        return hits.Any(hit => readVisible(hit.ItemId) is not null);
+        // A partial song title can belong to a theme request for the entire series.
+        return hits.Any(hit => readVisible(hit.ItemId) is { } item &&
+            (!themes || Same(clue, item.Name) || Same(clue, item.OriginalTitle)));
     }
 
     private static async Task<List<SearchResult>> LookupAsync(ISearchProvider database, SearchProviderQuery query,
