@@ -13,6 +13,9 @@ SERVER = os.environ.get('MEDIA_CLUE_TEST_SERVER', 'http://127.0.0.1:8096')
 FIXTURE_TITLE = 'Media Clue Orbit Fixture?'
 PREMIERE_TITLE = 'Media Clue Premiere Fixture'
 PREMIERE_CLUE = '吃果實動漫'
+TOOL_SERIES = '吃果實的動畫'
+TOOL_MUSIC = 'Nia Liston ending theme'
+TOOL_UNSUPPORTED = 'a space traveller stranded in a distant world'
 IDENTITY_CLUE = 'the academy with a bell made from starlight'
 SONG_TITLE = 'Media Clue Signal Fixture'
 SONG_CLUE = '星際信號的片頭曲'
@@ -46,6 +49,8 @@ class FakeSearch(BaseHTTPRequestHandler):
     received_clues = []
     first_request_at = {}
     received_recalls = []
+    tool_questions = []
+    tool_rows = []
 
     def log_message(self, *args):
         pass
@@ -75,6 +80,24 @@ class FakeSearch(BaseHTTPRequestHandler):
         else:
             body = self.rfile.read(int(self.headers.get('Content-Length', '0')))
         content = json.loads(body)
+        tools = content.get('tools') or []
+        if tools and tools[0].get('type') == 'function':
+            assert self.path == '/v1/responses' and self.headers.get('Authorization') == 'Bearer ' + MOCK_KEY
+            assert tools[0]['name'] == 'search_library' and tools[0]['strict'] is True
+            assert content['tool_choice'] == {'type': 'function', 'name': 'search_library'}
+            assert not content['store'] and not content['stream'] and not content['parallel_tool_calls']
+            question = content['input'][0]['content']
+            self.tool_questions.append(question)
+            kind, terms = ('song', ['Tokimeki', 'リスポーン']) if question == TOOL_MUSIC else ('series', ['Premiere', 'Premiere'])
+            call = {'type': 'function_call', 'name': 'search_library', 'id': 'relay',
+                    'arguments': json.dumps({'kind': kind, 'terms': terms})}
+            if question == TOOL_MUSIC:
+                call['call_id'] = 'native'
+            if question == TOOL_UNSUPPORTED:
+                self.reply({'error': 'Functions unavailable'}, 400)
+                return
+            self.reply({'output': [call]})
+            return
         if self.path == '/v1/responses' and 'tools' not in content and 'stream' not in content:
             if self.headers.get('Authorization') != 'Bearer ' + MOCK_KEY or content.get('model') != 'mock-web-model':
                 self.reply({'error': 'Unexpected knowledge request'}, 400)
@@ -97,14 +120,35 @@ class FakeSearch(BaseHTTPRequestHandler):
             self.reply({'error': 'Unexpected web search request'}, 400)
             return
         raw = content['input']
-        payload = json.loads(raw) if raw.startswith('{') else {'question': raw}
-        clue = payload['question']
+        if isinstance(raw, list):
+            user, call, result = raw
+            clue = user['content']
+            assert call['type'] == 'function_call' and call['name'] == 'search_library'
+            assert result['type'] == 'function_call_output' and call['call_id'] == result['call_id']
+            assert result['call_id'] == ('native' if clue == TOOL_MUSIC else 'relay')
+            rows = json.loads(result['output'])['matches']
+            assert len(rows) <= 24 and all(set(row) == {'index', 'kind', 'title', 'originalTitle', 'year', 'artists', 'album'} for row in rows)
+            self.tool_rows.append((clue, rows))
+            payload = {'question': clue}
+        else:
+            payload = json.loads(raw) if raw.startswith('{') else {'question': raw}
+            clue = payload['question']
         self.received_clues.append(clue)
         self.first_request_at.setdefault(clue, time.monotonic())
         if clue == 'simulate unavailable AI':
             self.reply({'error': 'Fixture unavailable'}, 503)
             return
-        if clue == 'smoke trace filter candidate':
+        if clue == TOOL_SERIES:
+            candidates = [{'kind': 'series', 'title': 'A different release title', 'libraryIndex': 0, 'year': 2023}] if rows else []
+        elif clue == TOOL_MUSIC:
+            versions = [row for row in rows if row['title'] == ENDING_TITLE]
+            assert any('Cover singer' in row['artists'] for row in versions), versions
+            originals = [row for row in versions if any(artist.split(' · ')[0] == 'Magic Vision Girls Party' for artist in row['artists'])]
+            assert len(originals) == 1 and originals[0]['album'] == ALBUM_TITLE, versions
+            index = originals[0]['index']
+            candidates = [{'kind': 'song', 'title': 'ときめきアン・ドゥ・トロワ♪', 'artist': 'Magic Vision Girls Party',
+                           'libraryIndex': index, 'season': 1, 'role': 'ed', 'credit': 'ED', 'sourceUrl': 'https://example.org/ending'}]
+        elif clue == 'smoke trace filter candidate':
             candidates = [{'kind': 'movie', 'title': ''}]
         elif clue == 'smoke trace unmatched candidate':
             candidates = [{'kind': 'movie', 'title': 'Absent diagnostic fixture', 'year': 2015}]
@@ -306,7 +350,28 @@ def main():
             raise AssertionError('An empty clue was accepted.')
         except RuntimeError as error:
             assert 'HTTP 400' in str(error), error
-        print('Verified the packaged plugin, native search results, and one upstream call per clue including failures.', flush=True)
+        assert not field(original, 'UseLibraryTool') and not FakeSearch.tool_questions
+        config['useLibraryTool'] = True
+        request('/MediaClue/Settings', config, headers)
+        assert field(request('/MediaClue/Settings', headers=headers), 'UseLibraryTool') is True
+        assert find_items(base, FIXTURE_TITLE) == {field(known, 'Id')} and not FakeSearch.tool_questions
+        with ThreadPoolExecutor() as workers:
+            movie_result = workers.submit(find_items, base, TOOL_SERIES)
+            series_result = workers.submit(find_items, series, TOOL_SERIES)
+            assert not movie_result.result()
+            assert series_result.result() == {field(premiere, 'Id')}
+        assert find_items(broad, TOOL_SERIES + '?') == {field(premiere, 'Id')}
+        assert FakeSearch.tool_questions == [TOOL_SERIES], FakeSearch.tool_questions
+        assert FakeSearch.received_clues.count(TOOL_SERIES) == 1, FakeSearch.received_clues
+        assert len(FakeSearch.tool_rows) == 1 and [row['title'] for row in FakeSearch.tool_rows[0][1]] == [PREMIERE_TITLE]
+        restricted = {'includeItemTypes': 'Movie,Series', 'parentId': view_ids['CI Films']}
+        assert not find_items(restricted, TOOL_SERIES)
+        assert FakeSearch.tool_rows[-1] == (TOOL_SERIES, []), FakeSearch.tool_rows
+        assert find_items(music_only, TOOL_MUSIC) == {theme_paths[ENDING_PATH]}
+        assert FakeSearch.tool_questions.count(TOOL_MUSIC) == 1
+        assert find_items(base, TOOL_UNSUPPORTED) == {field(known, 'Id')}
+        assert FakeSearch.tool_questions.count(TOOL_UNSUPPORTED) == FakeSearch.received_clues.count(TOOL_UNSUPPORTED) == 1
+        print('Verified library tool replay, scope isolation, category sharing, songs and unsupported-provider fallback.', flush=True)
         fake.shutdown()
 
 

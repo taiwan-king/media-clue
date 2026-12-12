@@ -63,8 +63,11 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
         // clues are skipped and background searches nobody needs any more are stopped.
         var owner = id.ToString("N") + ":" + LogValue(http?.User.FindFirst("Jellyfin-DeviceId")?.Value);
         var series = themes ? GetSeriesHint(clue) : null;
+        var parent = query.ParentId ?? Guid.Empty;
+        LibraryLookup? lookup = config.UseLibraryTool ? new(parent, (kind, terms, token) =>
+            FindLibraryAsync(database, id, parent, kind, terms, themes, token)) : null;
         Func<CancellationToken, Task<LibraryTrackHint[]>>? findHints = series is { } show
-            ? token => FindTrackHintsAsync(database, id, show, token)
+            ? token => FindTrackHintsAsync(database, id, show, lookup?.ParentId, token)
             : null;
         BaseItem? ReadVisible(Guid itemId) => library.GetItemById<BaseItem>(itemId, user);
         IReadOnlyList<BaseItem> ReadByProviderId(BaseItemKind kind, Dictionary<string, string> ids) =>
@@ -93,15 +96,16 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
         try
         {
             if (await HasLibraryResultsAsync(database, query, id, clue, themes, ReadVisible, ct)) return [];
-            var verified = !themes && ai.HasVerifiedOutcome(config, id, clue);
-            var cachedRecall = !themes && !verified ? ai.CachedRecall(config, clue) : null;
+            var webReady = ai.HasOutcome(config, id, clue, findHints, lookup);
+            var verified = !themes && webReady && ai.HasVerifiedOutcome(config, id, clue, lookup);
+            var allowRecall = !themes && !verified && (lookup is null || config.ParallelWebSearch);
+            var cachedRecall = allowRecall && (lookup is null || webReady) ? ai.CachedRecall(config, clue) : null;
             if (cachedRecall is { Length: > 0 } && ai.IsLatest(owner, observedAt))
             {
                 var hits = await RecallMatchesAsync(cachedRecall);
                 if (hits.Length > 0) return hits;
             }
 
-            var webReady = themes ? ai.HasOutcome(config, id, clue, findHints) : verified;
             var idleRemaining = SearchIdle - Stopwatch.GetElapsedTime(observedAt);
             if (!webReady && idleRemaining > TimeSpan.Zero) await Task.Delay(idleRemaining, ct);
             if (!ai.IsLatest(owner, observedAt))
@@ -121,10 +125,10 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
 
             logger.LogInformation("Media Clue {Search} request {Request}: {Client} {ClientVersion}, item types {ItemTypes}, limited to library {Scoped}.",
                 reference, request, client, version, string.Join(",", kinds), query.ParentId is { } parentId && parentId != Guid.Empty);
-            if (!themes && config.ParallelWebSearch && !ai.HasOutcome(config, id, clue, null))
-                ai.Prefetch(config, id, clue, owner, reference, request, null);
+            if (!themes && config.ParallelWebSearch && !webReady)
+                ai.Prefetch(config, id, clue, owner, reference, request, null, lookup);
             var seasonRequest = themes ? ReadSeasonRequest(clue) : default;
-            if (!themes && !verified && cachedRecall is null)
+            if (allowRecall && cachedRecall is null)
             {
                 var recalled = await RecallAsync(config, clue, owner, Remaining(), reference, request, ct);
                 if (recalled.Length > 0)
@@ -133,12 +137,12 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
                     if (hits.Length > 0) return hits;
                 }
             }
-            if (themes && findHints is not null && series is not null && !ai.HasOutcome(config, id, clue, findHints))
+            if (themes && findHints is not null && series is not null && !webReady)
             {
                 // Start the complete, web-verified search now and classify the related library recordings meanwhile.
                 // The verified list replaces this quick answer on the next search for the clue.
-                ai.Prefetch(config, id, clue, owner, reference, request, findHints);
-                var quick = KeepRequestedSeason(await RecallThemesAsync(config, id, clue, owner, Remaining(), reference, request, findHints, ct), seasonRequest);
+                ai.Prefetch(config, id, clue, owner, reference, request, findHints, lookup);
+                var quick = KeepRequestedSeason(await RecallThemesAsync(config, id, clue, owner, Remaining(), reference, request, findHints, lookup?.ParentId, ct), seasonRequest);
                 if (quick.Length > 0)
                 {
                     var labeled = quick.Select(candidate => candidate with
@@ -156,7 +160,7 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
                     }
                 }
             }
-            var candidates = KeepRequestedSeason(await ai.ResolveAsync(config, id, clue, owner, Remaining(), ct, reference, request, findHints), seasonRequest);
+            var candidates = KeepRequestedSeason(await ai.ResolveAsync(config, id, clue, owner, Remaining(), ct, reference, request, findHints, lookup), seasonRequest);
             if (series is not null) candidates = candidates.Select(candidate => candidate with
             {
                 SeriesNames = [.. (candidate.SeriesNames ?? []), series]
@@ -201,9 +205,9 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
     }
 
     private async Task<Candidate[]> RecallThemesAsync(PluginConfiguration config, Guid userId, string clue, string owner, TimeSpan? wait,
-        string reference, string request, Func<CancellationToken, Task<LibraryTrackHint[]>> findHints, CancellationToken ct)
+        string reference, string request, Func<CancellationToken, Task<LibraryTrackHint[]>> findHints, Guid? libraryScope, CancellationToken ct)
     {
-        try { return await ai.RecallThemesAsync(config, userId, clue, owner, wait, ct, reference, request, findHints); }
+        try { return await ai.RecallThemesAsync(config, userId, clue, owner, wait, ct, reference, request, findHints, libraryScope); }
         catch (MediaClueException ex)
         {
             logger.LogDebug("Media Clue {Search} request {Request}: quick theme pass unavailable; waiting for web verification. {Reason}", reference, request, ex.EnglishMessage);
@@ -274,14 +278,57 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
         return title.Length is >= 2 and <= 100 ? title : null;
     }
 
-    private async Task<LibraryTrackHint[]> FindTrackHintsAsync(ISearchProvider database, Guid userId, string series, CancellationToken ct)
+    private async Task<LibraryHit[]> FindLibraryAsync(ISearchProvider database, Guid userId, Guid parentId,
+        string kind, string[] terms, bool themes, CancellationToken ct)
+    {
+        // The server supplies the account and scope. A model can only suggest title fragments and a kind.
+        if (users.GetUserById(userId) is not { } user) return [];
+        BaseItemKind[] kinds = themes ? [BaseItemKind.Audio] : kind switch
+        {
+            "movie" => [BaseItemKind.Movie], "series" => [BaseItemKind.Series],
+            "song" => [BaseItemKind.Audio], _ => Supported
+        };
+        var found = new List<LibraryHit>();
+        var seen = new HashSet<Guid>();
+        foreach (var term in terms)
+        {
+            ct.ThrowIfCancellationRequested();
+            var hits = await database.SearchAsync(new SearchProviderQuery
+            {
+                SearchTerm = term, UserId = userId, ParentId = parentId == Guid.Empty ? null : parentId,
+                IncludeItemTypes = kinds, Limit = 8
+            }, ct);
+            foreach (var hit in hits.Take(8))
+            {
+                ct.ThrowIfCancellationRequested();
+                if (!seen.Add(hit.ItemId) || library.GetItemById<BaseItem>(hit.ItemId, user) is not { } item ||
+                    string.IsNullOrWhiteSpace(item.Name)) continue;
+                var category = item switch
+                {
+                    Audio => "song", MediaBrowser.Controller.Entities.TV.Series => "series",
+                    MediaBrowser.Controller.Entities.Movies.Movie => "movie", _ => null
+                };
+                if (category is null || themes && category != "song") continue;
+                var track = item as Audio;
+                found.Add(new LibraryHit(category, Short(item.Name), Short(item.OriginalTitle), item.ProductionYear,
+                    track?.Artists.Take(4).Select(Short).ToArray() ?? [], Short(track?.Album)));
+                if (found.Count == LibraryHit.Limit) return found.ToArray();
+            }
+        }
+        return found.ToArray();
+    }
+
+    private static string Short(string? value) => string.IsNullOrWhiteSpace(value) ? string.Empty :
+        value.Length <= 180 ? value : value[..(char.IsHighSurrogate(value[179]) ? 179 : 180)];
+
+    private async Task<LibraryTrackHint[]> FindTrackHintsAsync(ISearchProvider database, Guid userId, string series, Guid? parent, CancellationToken ct)
     {
         if (users.GetUserById(userId) is not { } user) return [];
         try
         {
             var albums = await database.SearchAsync(new SearchProviderQuery
             {
-                SearchTerm = series, UserId = userId, IncludeItemTypes = [BaseItemKind.MusicAlbum], Limit = 12
+                SearchTerm = series, UserId = userId, ParentId = parent == Guid.Empty ? null : parent, IncludeItemTypes = [BaseItemKind.MusicAlbum], Limit = 12
             }, ct);
             var hints = new List<LibraryTrackHint>();
             var seen = new HashSet<Guid>();
@@ -307,7 +354,7 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
             // Single files outside a related album, such as downloads named after the work.
             var loose = await database.SearchAsync(new SearchProviderQuery
             {
-                SearchTerm = series, UserId = userId, IncludeItemTypes = [BaseItemKind.Audio], Limit = 24
+                SearchTerm = series, UserId = userId, ParentId = parent == Guid.Empty ? null : parent, IncludeItemTypes = [BaseItemKind.Audio], Limit = 24
             }, ct);
             foreach (var item in loose)
             {
@@ -326,8 +373,6 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
             logger.LogDebug("Media Clue library candidates unavailable ({Type}); using web evidence.", ex.GetType().Name);
             return [];
         }
-
-        static string Short(string value) => value[..Math.Min(value.Length, 180)];
     }
 
     private static BaseItemKind[] EligibleKinds(SearchProviderQuery query, bool themes) => Supported.Where(kind =>
