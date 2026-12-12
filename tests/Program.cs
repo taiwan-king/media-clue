@@ -237,6 +237,35 @@ var quickOpenings = AiClient.ParseThemeRecall(quickThemes.RootElement, ThemeRole
 Check(quickOpenings.Length == 1 && quickOpenings[0].Title == "Lift Off" && quickOpenings[0].SeriesNames?.Single() == "Orbit Signal",
     "Accept quick theme answers without a source but keep only songs credited in the requested role.");
 Check(AiClient.ParseThemeRecall(quickThemes.RootElement, ThemeRoles.None).Length == 0, "Use the quick theme pass only for theme clues.");
+Check(SearchProvider.GetThemeRoles("無職轉生op") == ThemeRoles.Opening && SearchProvider.GetSeriesHint("無職轉生op") == "無職轉生",
+    "Read a lowercase opening suffix without a separator or punctuation.");
+var trackId = Guid.NewGuid();
+var trackRow = new LibraryHit("song", "01. Lift Off", "", null, [], "Orbit Signal", trackId);
+var bound = AiClient.WithLibraryTitle(quickOpenings.Single() with { LibraryIndex = 0 }, [trackRow]);
+Check(bound.SelectedTrackId == trackId && SearchProvider.Matches(bound, new Audio { Id = trackId, Name = trackRow.Title }),
+    "Keep a selected track without performer or album tags.");
+Check(!SearchProvider.Matches(bound, new Audio { Id = Guid.NewGuid(), Name = trackRow.Title }) &&
+    !SearchProvider.Matches(bound, new Audio { Id = trackId, Name = trackRow.Title, Artists = ["Cover singer"] }) &&
+    !SearchProvider.Matches(bound, new Audio { Id = trackId, Name = "Lift Off (Live)" }),
+    "An index must not allow a different, retagged or covered recording.");
+Check(AiClient.WithLibraryTitle(quickOpenings.Single(), [trackRow]).SelectedTrackId == trackId &&
+    AiClient.WithLibraryTitle(quickOpenings.Single(), [trackRow, trackRow with { ItemId = Guid.NewGuid() }]).SelectedTrackId is null &&
+    AiClient.WithLibraryTitle(quickOpenings.Single() with { LibraryIndex = 123 }, [trackRow]).SelectedTrackId is null &&
+    !JsonSerializer.Serialize(trackRow).Contains(trackId.ToString()), "Only a unique exact title can replace an omitted index. Keep internal IDs private.");
+using var themeRows = Response("completed", """
+    {"candidates":[
+      {"kind":"song","title":"Lift Off","artist":"Test singer","role":"opening theme","sourceUrl":"https://example.org/op","selectedTrackId":"12345678-1234-1234-1234-123456789012"},
+      {"kind":"song","title":"Other","artist":"Test singer","credit":"オープニングテーマ","sourceUrl":"https://example.org/op"},
+      {"kind":"song","title":"Landing","artist":"Test singer","role":"ed"},
+      {"kind":"song","title":"Mixed","artist":"Test singer","role":"op","credit":"ED"},
+      {"kind":"song","title":"No source","artist":"Test singer","role":"op"},
+      {"kind":"song","title":"No credit","artist":"Test singer"},false]}
+    """);
+var exclusions = new List<(int, string)>();
+var accepted = AiClient.ParseResponse(themeRows.RootElement, scope: ThemeRoles.Opening, reject: (p, r) => exclusions.Add((p, r)));
+Check(accepted.Length == 2 && accepted.All(c => c.SelectedTrackId is null && c.Role == "op") &&
+    exclusions.SequenceEqual([(3, "wrong-role"), (4, "conflicting-credit"), (5, "missing-source"), (6, "ambiguous-role"), (7, "invalid-row")]),
+    "Keep the original row positions, reject conflicting and unsupported credits, and ignore model-supplied IDs.");
 var looseOpening = new Candidate("song", "刀劍神域 OP courage", [], null, "戸松遥", null, SeriesNames: ["刀劍神域"]);
 Check(SearchProvider.Matches(looseOpening, new Audio { Name = "刀劍神域 OP courage", Path = "/downloads/刀劍神域 OP courage.mp3" }),
     "Match a loose recording named after the work.");
