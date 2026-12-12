@@ -263,7 +263,7 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
     private readonly MemoryCache _cache = new(new MemoryCacheOptions { SizeLimit = 512 });
     private readonly object _gate = new();
     private readonly Dictionary<SearchSlot, PendingSearch> _pending = new();
-    private readonly Dictionary<string, string> _latest = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (string Text, string Key, long At)> _latest = new(StringComparer.Ordinal);
     private readonly LinkedList<ClueRecord> _recent = new();
     private OutcomeStore? _store;
     private readonly HashSet<SearchSlot> _slots = new();
@@ -282,24 +282,29 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
     private static TimeSpan? BackgroundLimit(PluginConfiguration config) =>
         config.TimeoutSeconds > 0 ? TimeSpan.FromSeconds(Math.Clamp(config.TimeoutSeconds * 10, 60, 3600)) : SafetyLimit;
 
-    internal void NoteSearch(string owner, string clue)
+    internal long NoteSearch(string owner, string clue)
     {
-        var key = SearchKey(clue);
         List<PendingSearch> abandoned;
+        long observedAt;
         lock (_gate)
         {
-            if (_latest.TryGetValue(owner, out var previous) && previous == key) return;
+            if (_latest.TryGetValue(owner, out var previous) && previous.Text == clue) return previous.At;
             if (_latest.Count >= 4096) _latest.Clear();
-            _latest[owner] = key;
+            observedAt = Stopwatch.GetTimestamp();
+            _latest[owner] = (clue, SearchKey(clue), observedAt);
             abandoned = TakeAbandoned();
         }
         CancelAll(abandoned);
+        return observedAt;
     }
 
-    internal bool IsLatest(string owner, string clue)
+    internal bool IsLatest(string owner, long observedAt)
     {
-        lock (_gate) return !_latest.TryGetValue(owner, out var key) || key == SearchKey(clue);
+        lock (_gate) return _latest.TryGetValue(owner, out var latest) && latest.At == observedAt;
     }
+
+    internal Candidate[]? CachedRecall(PluginConfiguration config, string clue) =>
+        TryGetOutcome(Slot(config, Guid.Empty, "recall", clue), out var cached) ? cached.Candidates : null;
 
     internal Task<Candidate[]> RecallAsync(PluginConfiguration config, string clue, string owner, TimeSpan? wait,
         CancellationToken ct, string reference, string request) =>
@@ -522,7 +527,7 @@ public sealed class AiClient(IHostApplicationLifetime hostLifetime, ILogger<AiCl
         foreach (var (slot, entry) in _pending.ToArray())
         {
             if (entry.Waiters > 0 || entry.Committed || entry.Owners.Count == 0 ||
-                entry.Owners.Any(owner => !_latest.TryGetValue(owner, out var latest) || latest == slot.Key)) continue;
+                entry.Owners.Any(owner => !_latest.TryGetValue(owner, out var latest) || latest.Key == slot.Key)) continue;
             _pending.Remove(slot);
             abandoned.Add(entry);
         }
