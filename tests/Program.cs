@@ -124,6 +124,30 @@ Check(SearchProvider.IsThemeClue("星際信號的 ED2?"), "Recognize numbered op
 Check(SearchProvider.GetSeriesHint("亂世千金ED?") == "亂世千金" &&
     SearchProvider.GetSeriesHint("無職轉生第二季的片尾曲") == "無職轉生" &&
     SearchProvider.GetSeriesHint("opening theme for Orbit Signal") == "Orbit Signal", "Extract the work from Chinese and English theme clues.");
+Check(SearchProvider.GetSeriesHint("fx片尾曲") == "fx" && SearchProvider.GetSeriesHint("ＦＸ ED") == "FX" &&
+    SearchProvider.GetSeriesHint("星海的片頭曲") == "星海" && SearchProvider.GetSeriesHint("的確ED") == "的確" &&
+    SearchProvider.GetSeriesHint("86 ending theme") == "86", "Keep two-character work names across scripts.");
+Check(SearchProvider.WithinSeries("FX戰士久留美", "fx") && SearchProvider.WithinSeries("星海傳說", "星海") &&
+    SearchProvider.WithinSeries("86 - Soundtrack", "86") && SearchProvider.WithinSeries("ＱＺ星際航行", "qz") &&
+    SearchProvider.WithinSeries("FXMarket", "fx") && SearchProvider.WithinSeries("Other FX", "fx") &&
+    !SearchProvider.WithinSeries("Unrelated", "FX"), "Keep two-character clues inside titles, including continuous Latin text.");
+Check(AiClient.ReadLibraryCall(LibraryCall("""{"kind":"song","terms":["✦","$・¥・€","QZ"]}"""))?.Terms.Length == 3 &&
+    AiClient.SearchKey("!") != AiClient.SearchKey("!?") && AiClient.SearchKey("??") != AiClient.SearchKey("?"),
+    "Keep literal song terms and distinct punctuation cache keys.");
+Check(SearchProvider.SameTrackTitle("＄・￥・€", "02. $・¥・€") && SearchProvider.SameTrackTitle("♪", "[03] ♪") &&
+    SearchProvider.SameTrackTitle("☆彡", "☆彡") && SearchProvider.SameTrackTitle("❤", "❤️") &&
+    SearchProvider.SameTrackTitle("🌙", "🌙") && SearchProvider.SameTrackTitle("！？", "!?") &&
+    !SearchProvider.SameTrackTitle("!?", "?!") && !SearchProvider.SameTrackTitle("☆", "★") &&
+    !SearchProvider.SameTrackTitle("＄・￥・€", "€・￥・＄") && !SearchProvider.SameTrackTitle("02. ★", "02. ♡") &&
+    !SearchProvider.SameTrackTitle("♪", "♪ (Live)") && !SearchProvider.SameTrackTitle("♪", " "),
+    "Preserve pure symbols, their order and version markers without matching empty strings.");
+var symbolSong = new Candidate("song", "$・¥・€", [], null, "Fixture Artist", "QZ星際航行", Role: "ed");
+var symbolRow = new LibraryHit("song", "＄・￥・€", "", null, ["Fixture Artist"], "QZ星際航行", Guid.NewGuid());
+Check(AiClient.WithLibraryTitle(symbolSong, [symbolRow]).SelectedTrackId == symbolRow.ItemId &&
+    AiClient.WithLibraryTitle(symbolSong, [symbolRow, symbolRow with { ItemId = Guid.NewGuid() }]).SelectedTrackId is null &&
+    SearchProvider.Matches(symbolSong, new Audio { Name = "＄・￥・€", Artists = ["Fixture Artist"] }) &&
+    !SearchProvider.Matches(symbolSong, new Audio { Name = "＄・￥・€", Artists = ["Cover singer"] }),
+    "Bind one exact symbol title while preserving performer and ambiguity checks.");
 const string fixtureAlbum = "亂世千金倪亞·利斯頓 轉生為嬌弱千金的弒神武人華麗無雙錄";
 var endingSong = new Candidate("song", "ときめきアン・ドゥ・トロワ♪", ["Tokimeki Un, Deux, Trois♪"], null, "魔法映像ひろめ隊", null,
     ArtistAliases: ["Magic Vision Girls Party"], SeriesNames: ["亂世千金"], Role: "ed");

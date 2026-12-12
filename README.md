@@ -41,6 +41,12 @@ Jellyfin 的網址和原本的 App 可繼續使用。AI API 需提供支援 `web
 
 若服務提供串流，網搜完成事件之後，每收到一筆完整且有來源的候選，插件便可先在原帳號及搜尋範圍內查找對應名稱。已指定錄音的歌曲直接沿用批次核對。正式網搜結果會等完整回覆通過驗證後才回傳及寫入快取。搜尋時間依服務與線索而異，無法保證在 25 秒內完成。
 
+### 純符號歌名與短作品名
+
+- 直接輸入「＄・￥・€」或「!?」這類純符號歌名時，插件會在目前帳號可見的音樂範圍內核對曲目。命中時直接顯示，查無曲目時沿用一般 AI 搜尋流程。搜尋時可使用全形或半形符號。符號順序不同的曲名會分開處理，直接搜歌名時可能找到多位歌手的同名錄音。
+- 問主題曲時，可以輸入「FX片尾曲」、「星海的片頭曲」或「86 ED」。搜尋相關專輯時，兩字線索可以出現在名稱中的任何位置，也可以連著其他英文字母。插件再用 AI 回傳的歌曲資料配對。英文縮寫與 OP、ED 之間請留空格。
+- AI 的歌曲候選仍須通過歌手、版本與權限檢查。已快取的候選即使沒有指定錄音編號，也會使用目前的館藏重新核對符號歌名。
+
 ### 快速結果和資料流向
 
 - 開啟館藏查詢時，一般線索依序完成函式查詢與網搜，不另外請模型做知識判斷。
@@ -89,6 +95,12 @@ A successful tool and web verification sequence takes two AI requests. Category 
 Web verification continues in the background and requires a public source for each theme. Subsequent searches prefer verified matches. On error, an empty list or no visible match for the requested category, the plugin checks the user's cached quick list again without another AI request.
 
 For a verified movie or series, the model can return just a temporary index and public source. The plugin resolves it against the same lookup. Unmatched candidates still use alternate titles and provider identifiers. Songs retain title and artist checks. After a completed web search event, complete, sourced candidates can start scoped title lookups as the response streams. Indexed recordings use the existing batched check. Final validation still precedes publishing and caching the web answer. Provider latency varies and a 25-second response cannot be guaranteed.
+
+### Symbol-only tracks and short work names
+
+- Enter a literal title such as `＄・￥・€` or `!?` for a local audio lookup within the current user's library scope. A local match appears immediately. A miss follows the normal AI search flow. Full-width and half-width forms match, while symbol order matters. A direct title search may return recordings by different singers.
+- For theme songs, try `FX片尾曲` or `86 ED`. A short clue can appear anywhere in a title, including inside a longer word. The plugin checks the resulting tracks against the song identified by AI. Separate Latin initials and OP or ED with a space.
+- AI matches retain performer, recording and access checks. Cached candidates without a track ID are checked against the current library using the same symbol matching rules.
 
 ### Timing and troubleshooting
 

@@ -105,6 +105,16 @@ jobs:
             -metadata title='01. リスポーン!!' -metadata album_artist='Magic Vision Girls Party' -metadata album="$album" "$album_dir/opening.mp3"
           ffmpeg -hide_banner -loglevel error -f lavfi -i anullsrc=r=44100:cl=stereo -t 1 -c:a libmp3lame \
             -metadata title='Tokimeki Un, Deux, Trois♪' -metadata artist='Cover singer' -metadata album='Unrelated soundtrack' "$testdir/music/ending-cover.mp3"
+          symbol_dir="$testdir/music/QZ星際航行"
+          mkdir -p "$symbol_dir"
+          make_symbol_track() {
+            ffmpeg -hide_banner -loglevel error -i "$testdir/music/original.mp3" -map_metadata -1 -c:a copy \
+              -metadata title="$2" -metadata artist="$3" -metadata album_artist='Fixture Artist' -metadata album='QZ星際航行' "$symbol_dir/$1.mp3"
+          }
+          make_symbol_track currency '＄・￥・€' 'Fixture Artist'
+          make_symbol_track reversed '€・￥・＄' 'Fixture Artist'
+          make_symbol_track cover '＄・￥・€' 'Other Singer'
+          make_symbol_track punctuation '！？' 'Fixture Artist'
           printf '%s' '<movie><title>Media Clue Orbit Fixture?</title><year>2015</year><uniqueid type="tmdb">987654</uniqueid></movie>' > "$testdir/library/Media Clue Orbit Fixture (2015)/movie.nfo"
           premiere_fixture="$testdir/tv/Media Clue Premiere Fixture"
           mkdir -p "$premiere_fixture"

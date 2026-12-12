@@ -15,6 +15,9 @@ PREMIERE_TITLE = 'Media Clue Premiere Fixture'
 PREMIERE_CLUE = '吃果實動漫'
 TOOL_SERIES = '吃果實的動畫'
 TOOL_MUSIC = 'Nia Liston ending theme'
+SYMBOL_CLUE = 'qz片尾曲'
+SYMBOL_DIR = '/music/QZ星際航行/'
+SYMBOL_PATHS = {f'{SYMBOL_DIR}{name}.mp3' for name in ('currency', 'reversed', 'cover', 'punctuation')}
 FALLBACK_CLUES = ('亂世千金片尾曲', '亂世千金第一季ED', '亂世千金的片尾曲')
 TOOL_UNSUPPORTED = 'a space traveller stranded in a distant world'
 IDENTITY_CLUE = 'the academy with a bell made from starlight'
@@ -92,6 +95,8 @@ class FakeSearch(BaseHTTPRequestHandler):
             question = content['input'][0]['content']
             self.tool_questions.append(question)
             kind, terms = ('song', ['Tokimeki', 'リスポーン']) if question in (TOOL_MUSIC, *FALLBACK_CLUES) else ('series', ['Premiere', 'Premiere'])
+            if question == SYMBOL_CLUE:
+                kind, terms = 'song', ['NoMatchingFixtureTerm']
             call = {'type': 'function_call', 'name': 'search_library', 'id': 'relay',
                     'arguments': json.dumps({'kind': kind, 'terms': terms})}
             if question == TOOL_MUSIC:
@@ -155,6 +160,10 @@ class FakeSearch(BaseHTTPRequestHandler):
         elif clue == FALLBACK_CLUES[1]:
             candidates = [{'kind': 'song', 'title': 'Missing song', 'artist': 'Test', 'role': 'ed', 'credit': 'ED',
                            'season': 1, 'sourceUrl': 'https://example.org/ending'}]
+        elif clue == SYMBOL_CLUE:
+            # Without an index, two identical titles must be resolved by title and performer.
+            candidates = [{'kind': 'song', 'title': '$・¥・€', 'artist': 'Fixture Artist', 'season': 1,
+                           'role': 'ed', 'credit': 'ED', 'sourceUrl': 'https://example.org/qz'}]
         elif clue == TOOL_MUSIC:
             versions = [row for row in rows if row['title'] == ENDING_TITLE]
             assert any('Cover singer' in row['artists'] for row in versions), versions
@@ -191,7 +200,10 @@ class FakeSearch(BaseHTTPRequestHandler):
                 candidates.append({**opening, 'role': 'ed'})
         else:
             candidates = [{'kind': 'movie', 'title': FIXTURE_TITLE, 'year': 2015}]
-        result = json.dumps({'candidates': candidates})
+        answer = {'candidates': candidates}
+        if clue == SYMBOL_CLUE:
+            answer['seriesNames'] = ['QZ星際航行']
+        result = json.dumps(answer)
         message = {'type': 'message', 'content': [{'type': 'output_text', 'text': result}]}
         events = [
             {'type': 'response.web_search_call.completed', 'item_id': 'ws-fixture'},
@@ -263,14 +275,12 @@ def main():
             songs = {**base, 'includeItemTypes': 'Audio', 'fields': 'Path'}
             tracks = request('/Items?' + urlencode({**songs, 'searchTerm': SONG_TITLE}), headers=headers)
             paths = {field(track, 'Path'): field(track, 'Id') for track in field(tracks, 'Items') or []}
-            theme_paths = {}
-            for term in (ENDING_TITLE, 'リスポーン'):
-                result = request('/Items?' + urlencode({**songs, 'searchTerm': term}), headers=headers)
-                theme_paths.update({field(track, 'Path'): field(track, 'Id') for track in field(result, 'Items') or []})
+            all_tracks = request('/Items?' + urlencode({**songs, 'limit': 60}), headers=headers)
+            theme_paths = {field(track, 'Path'): field(track, 'Id') for track in field(all_tracks, 'Items') or []}
             premieres = request('/Items?' + urlencode({**series, 'searchTerm': PREMIERE_TITLE}), headers=headers)
             premiere = next((item for item in field(premieres, 'Items') or [] if field(item, 'Name') == PREMIERE_TITLE), None)
             if (known is not None and premiere is not None and {'/music/original.mp3', '/music/cover.mp3'} <= paths.keys()
-                    and {OPENING_PATH, ENDING_PATH, COVER_PATH} <= theme_paths.keys()):
+                    and SYMBOL_PATHS | {OPENING_PATH, ENDING_PATH, COVER_PATH} <= theme_paths.keys()):
                 break
             time.sleep(2)
         else:
@@ -407,6 +417,23 @@ def main():
         assert FakeSearch.tool_rows[-1] == (TOOL_SERIES, []), FakeSearch.tool_rows
         assert find_items(music_only, TOOL_MUSIC) == {theme_paths[ENDING_PATH]}
         assert FakeSearch.tool_questions.count(TOOL_MUSIC) == 1
+        before_symbols = (len(FakeSearch.tool_questions), len(FakeSearch.received_recalls), len(FakeSearch.received_clues))
+        exact = find_items(music_only, '$・¥・€')
+        assert exact == {theme_paths[SYMBOL_DIR + name + '.mp3'] for name in ('currency', 'cover')}, exact
+        punctuation = find_items(songs, '!?')
+        assert punctuation == {theme_paths[SYMBOL_DIR + 'punctuation.mp3']}, punctuation
+        assert before_symbols == (len(FakeSearch.tool_questions), len(FakeSearch.received_recalls), len(FakeSearch.received_clues))
+        assert not find_items({'includeItemTypes': 'Audio', 'parentId': view_ids['CI Films']}, '＄・￥・€')
+        assert FakeSearch.received_clues.count('＄・￥・€') == 1, 'A scoped literal miss must still use AI.'
+        expected_song = {theme_paths[SYMBOL_DIR + 'currency.mp3']}
+        matched = find_items(songs, SYMBOL_CLUE)
+        assert matched == expected_song, (matched, expected_song, FakeSearch.tool_rows[-1])
+        assert find_items(broad, SYMBOL_CLUE) == expected_song
+        assert FakeSearch.tool_questions.count(SYMBOL_CLUE) == FakeSearch.received_clues.count(SYMBOL_CLUE) == 1
+        assert any(h['title'] == '＄・￥・€' for raw in FakeSearch.received_recalls if raw.startswith('{')
+                   and json.loads(raw).get('question') == SYMBOL_CLUE for h in json.loads(raw).get('libraryCandidates', []))
+        assert not find_items({'includeItemTypes': 'Audio', 'parentId': view_ids['CI Films']}, SYMBOL_CLUE)
+        print('Verified literal punctuation, short series hints, cover rejection, cached matches and library scope.', flush=True)
         # The Android client can request another category after verification finishes. Neither an empty
         # list, a nonmatching list, nor an upstream error should hide the scoped quick result or retry AI.
         for clue in FALLBACK_CLUES:
