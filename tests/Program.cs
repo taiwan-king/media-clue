@@ -49,10 +49,14 @@ Check(SearchProvider.GetClue("航海王？", true) is null && SearchProvider.Get
 var premiereFixture = new Series { Name = "Media Clue Premiere Fixture", ProductionYear = 2024,
     PremiereDate = new DateTime(2025, 1, 7, 0, 0, 0, DateTimeKind.Utc) };
 var premiereCandidate = new Candidate("series", premiereFixture.Name, [], 2025, null, null);
-Check(SearchProvider.Matches(premiereCandidate, premiereFixture), "Accept the exact title when the candidate year matches the premiere date.");
-Check(!SearchProvider.Matches(premiereCandidate with { Year = 2023 }, premiereFixture) &&
-    !SearchProvider.Matches(premiereCandidate with { Title = "Another fixture" }, premiereFixture),
-    "Keep the year and exact title guards for unrelated editions and series.");
+Check(SearchProvider.Matches(premiereCandidate with { Year = 2023 }, premiereFixture),
+    "Keep an exact title even when both stored years differ from the candidate year.");
+Check(!SearchProvider.Matches(premiereCandidate with { Title = "Another fixture" }, premiereFixture),
+    "Keep the exact title requirement for a library match.");
+Check(SearchProvider.MatchesEditionYear(premiereCandidate, premiereFixture) &&
+    SearchProvider.MatchesEditionYear(premiereCandidate with { Year = 2024 }, premiereFixture) &&
+    !SearchProvider.MatchesEditionYear(premiereCandidate with { Year = 2023 }, premiereFixture),
+    "Only the production or premiere year can boost a title match.");
 Check(SearchProvider.GetClue("AI 太空人在火星種馬鈴薯", false) == "太空人在火星種馬鈴薯", "Honor explicit requests even with auto-detection off.");
 Check(SearchProvider.GetClue("有一部片在火星種馬鈴薯", true) is not null, "Detect a natural-language request.");
 const string openingClue = "星際信號的片頭曲";
