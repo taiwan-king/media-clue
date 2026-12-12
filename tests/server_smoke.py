@@ -11,6 +11,8 @@ from urllib.request import Request, urlopen
 
 SERVER = os.environ.get('MEDIA_CLUE_TEST_SERVER', 'http://127.0.0.1:8096')
 FIXTURE_TITLE = 'Media Clue Orbit Fixture?'
+PREMIERE_TITLE = 'Media Clue Premiere Fixture'
+PREMIERE_CLUE = '吃果實動漫'
 SONG_TITLE = 'Media Clue Signal Fixture'
 SONG_CLUE = '星際信號的片頭曲'
 RECALL_CLUE = 'astronaut who grows potatoes on Mars?'
@@ -32,7 +34,7 @@ def request(path, data=None, headers=None):
     payload = json.dumps(data).encode('utf-8') if data is not None else None
     req = Request(SERVER + path, data=payload, headers={**(headers or {}), 'Content-Type': 'application/json'})
     try:
-        with urlopen(req, timeout=20) as response:
+        with urlopen(req, timeout=45) as response:
             content = response.read()
             return json.loads(content) if content else None
     except HTTPError as error:
@@ -41,6 +43,7 @@ def request(path, data=None, headers=None):
 
 class FakeSearch(BaseHTTPRequestHandler):
     received_clues = []
+    first_request_at = {}
     received_recalls = []
 
     def log_message(self, *args):
@@ -78,6 +81,7 @@ class FakeSearch(BaseHTTPRequestHandler):
             raw = content['input']
             self.received_recalls.append(raw)
             question = json.loads(raw)['question'] if raw.startswith('{') else raw
+            self.first_request_at.setdefault(question, time.monotonic())
             if question == RECALL_CLUE:
                 known = [{'kind': 'movie', 'title': FIXTURE_TITLE, 'year': 2015}]
             elif question == QUICK_THEME_CLUE:
@@ -95,6 +99,7 @@ class FakeSearch(BaseHTTPRequestHandler):
         payload = json.loads(raw) if raw.startswith('{') else {'question': raw}
         clue = payload['question']
         self.received_clues.append(clue)
+        self.first_request_at.setdefault(clue, time.monotonic())
         if clue == 'simulate unavailable AI':
             self.reply({'error': 'Fixture unavailable'}, 503)
             return
@@ -102,6 +107,8 @@ class FakeSearch(BaseHTTPRequestHandler):
             candidates = [{'kind': 'movie', 'title': ''}]
         elif clue == 'smoke trace unmatched candidate':
             candidates = [{'kind': 'movie', 'title': 'Absent diagnostic fixture', 'year': 2015}]
+        elif clue == PREMIERE_CLUE:
+            candidates = [{'kind': 'series', 'title': PREMIERE_TITLE, 'year': 2023}]
         elif clue == SONG_CLUE:
             candidates = [{'kind': 'song', 'title': SONG_TITLE, 'artist': 'Hoshino Test',
                            'artistAliases': ['星野テスト'], 'album': 'Anime soundtrack', 'season': 'Season 1', 'role': 'op',
@@ -159,7 +166,7 @@ def main():
         original = request('/MediaClue/Settings', headers=headers)
         assert field(original, 'Enabled') is False and field(original, 'TimeoutSeconds') == 0
         assert field(original, 'ParallelWebSearch') is False and field(original, 'ReasoningEffort') == '' and field(original, 'SearchContextSize') == ''
-        config = {'apiUrl': f'http://127.0.0.1:{fake.server_port}/v1', 'apiKey': MOCK_KEY, 'model': 'mock-web-model', 'enabled': True,
+        config = {'apiUrl': f'http://127.0.0.1:{fake.server_port}/v1', 'apiKey': MOCK_KEY, 'model': 'mock-web-model', 'enabled': False,
                   'autoDetect': True, 'timeoutSeconds': 8}
         request('/MediaClue/Settings', config, headers)
         saved = request('/MediaClue/Settings', headers=headers)
@@ -171,8 +178,11 @@ def main():
         request('/Library/VirtualFolders?' + params, {'libraryOptions': {'enableInternetProviders': False}}, headers)
         music = urlencode({'name': 'CI Music', 'collectionType': 'music', 'paths': '/music', 'refreshLibrary': 'false'})
         request('/Library/VirtualFolders?' + music, {'libraryOptions': {'enableInternetProviders': False}}, headers)
+        tv = urlencode({'name': 'CI TV', 'collectionType': 'tvshows', 'paths': '/tv', 'refreshLibrary': 'false'})
+        request('/Library/VirtualFolders?' + tv, {'libraryOptions': {'enableInternetProviders': False}}, headers)
         request('/Library/Refresh', {}, headers)
         base = {'userId': user_id, 'includeItemTypes': 'Movie', 'recursive': 'true', 'limit': 10}
+        series = {**base, 'includeItemTypes': 'Series'}
         for attempt in range(45):
             if attempt == 20:
                 request('/Library/Refresh', {}, headers)
@@ -186,44 +196,47 @@ def main():
             for term in (ENDING_TITLE, 'リスポーン'):
                 result = request('/Items?' + urlencode({**songs, 'searchTerm': term}), headers=headers)
                 theme_paths.update({field(track, 'Path'): field(track, 'Id') for track in field(result, 'Items') or []})
-            if (known is not None and {'/music/original.mp3', '/music/cover.mp3'} <= paths.keys()
+            premieres = request('/Items?' + urlencode({**series, 'searchTerm': PREMIERE_TITLE}), headers=headers)
+            premiere = next((item for item in field(premieres, 'Items') or [] if field(item, 'Name') == PREMIERE_TITLE), None)
+            if (known is not None and premiere is not None and {'/music/original.mp3', '/music/cover.mp3'} <= paths.keys()
                     and {OPENING_PATH, ENDING_PATH, COVER_PATH} <= theme_paths.keys()):
                 break
             time.sleep(2)
         else:
             visible = request('/Items?' + urlencode(base), headers=headers)
             titles = [field(item, 'Name') for item in field(visible, 'Items') or []]
-            raise RuntimeError(f'The fixtures did not appear in normal library search. Movies: {titles}; music: {list(paths)}; themes: {list(theme_paths)}')
+            raise RuntimeError(f'The fixtures did not appear in normal library search. Movies: {titles}; music: {list(paths)}; themes: {list(theme_paths)}; premiere: {premiere}')
+        assert field(premiere, 'ProductionYear') == 2024, premiere
+        assert str(field(premiere, 'PremiereDate')).startswith('2025-01-07'), premiere
+        config['enabled'] = True
+        request('/MediaClue/Settings', config, headers)
+        calls = (len(FakeSearch.received_recalls), len(FakeSearch.received_clues))
         direct = request('/Items?' + urlencode({**base, 'searchTerm': FIXTURE_TITLE}), headers=headers)
         assert any(field(item, 'Id') == field(known, 'Id') for item in field(direct, 'Items')), direct
-        assert FIXTURE_TITLE not in FakeSearch.received_clues, 'An exact library title was sent to AI.'
-        enriched = request('/Items?' + urlencode({**base, 'searchTerm': 'AI astronaut stranded on Mars growing potatoes'}), headers=headers)
+        assert calls == (len(FakeSearch.received_recalls), len(FakeSearch.received_clues)), 'A native match was sent to AI.'
+        partial = '吃果'
+        with ThreadPoolExecutor() as workers:
+            superseded = workers.submit(request, '/Items?' + urlencode({**series, 'searchTerm': partial}), headers=headers)
+            time.sleep(0.8)
+            entered_at = time.monotonic()
+            short_search = request('/Items?' + urlencode({**series, 'searchTerm': PREMIERE_CLUE}), headers=headers)
+            assert {field(item, 'Id') for item in field(short_search, 'Items')} == {field(premiere, 'Id')}, short_search
+            assert not field(superseded.result(), 'Items')
+        assert partial not in FakeSearch.first_request_at, FakeSearch.first_request_at
+        assert FakeSearch.received_clues.count(PREMIERE_CLUE) == 1, FakeSearch.received_clues
+        assert FakeSearch.first_request_at[PREMIERE_CLUE] - entered_at >= 4.8, 'AI was called before input settled.'
+        enriched = request('/Items?' + urlencode({**base, 'searchTerm': 'astronaut stranded on Mars growing potatoes'}), headers=headers)
         assert any(field(item, 'Id') == field(known, 'Id') for item in field(enriched, 'Items')), enriched
         recalled = request('/Items?' + urlencode({**base, 'searchTerm': RECALL_CLUE}), headers=headers)
         assert any(field(item, 'Id') == field(known, 'Id') for item in field(recalled, 'Items')), recalled
         assert RECALL_CLUE in FakeSearch.received_recalls and RECALL_CLUE not in FakeSearch.received_clues, 'A known title still used web search.'
         calls = len(FakeSearch.received_clues) + len(FakeSearch.received_recalls)
-        prefixed = request('/Items?' + urlencode({**base, 'searchTerm': '?astronaut stranded on Mars growing potatoes'}), headers=headers)
+        prefixed = request('/Items?' + urlencode({**base, 'searchTerm': 'Astronaut stranded on Mars growing potatoes?'}), headers=headers)
         assert any(field(item, 'Id') == field(known, 'Id') for item in field(prefixed, 'Items')), prefixed
-        assert len(FakeSearch.received_clues) + len(FakeSearch.received_recalls) == calls, 'A ? prefix did not reuse the same clue.'
-        # An explicit request answered from the model's memory is verified on the web in the background,
-        # and the verified answer is used from then on.
-        explicit = request('/Items?' + urlencode({**base, 'searchTerm': '?' + RECALL_CLUE}), headers=headers)
-        assert any(field(item, 'Id') == field(known, 'Id') for item in field(explicit, 'Items')), explicit
-        for _ in range(60):
-            if RECALL_CLUE in FakeSearch.received_clues:
-                break
-            time.sleep(0.5)
-        assert RECALL_CLUE in FakeSearch.received_clues, 'An explicit request was not verified on the web.'
-        time.sleep(1)
-        recalls_seen = len(FakeSearch.received_recalls)
-        verified = request('/Items?' + urlencode({**base, 'searchTerm': 'AI ' + RECALL_CLUE}), headers=headers)
-        assert any(field(item, 'Id') == field(known, 'Id') for item in field(verified, 'Items')), verified
-        assert FakeSearch.received_clues.count(RECALL_CLUE) == 1 and len(FakeSearch.received_recalls) == recalls_seen, \
-            'The verified answer was not reused.'
+        assert len(FakeSearch.received_clues) + len(FakeSearch.received_recalls) == calls, 'Matching case and punctuation variants did not reuse the same outcome.'
         song_result = request('/Items?' + urlencode({**songs, 'searchTerm': SONG_CLUE}), headers=headers)
         assert {field(item, 'Id') for item in field(song_result, 'Items')} == {paths['/music/original.mp3']}, song_result
-        again = request('/Items?' + urlencode({**songs, 'searchTerm': 'AI ' + SONG_CLUE + '?'}), headers=headers)
+        again = request('/Items?' + urlencode({**songs, 'searchTerm': SONG_CLUE + '?'}), headers=headers)
         assert {field(item, 'Id') for item in field(again, 'Items')} == {paths['/music/original.mp3']}, again
         assert FakeSearch.received_clues.count(SONG_CLUE) == 1 and SONG_CLUE + '?' not in FakeSearch.received_clues, FakeSearch.received_clues
         views = request('/UserViews?' + urlencode({'userId': user_id}), headers=headers)
@@ -240,9 +253,10 @@ def main():
         music_only = {'includeItemTypes': 'Audio', 'parentId': view_ids['CI Music']}
         with ThreadPoolExecutor() as workers:
             global_search = workers.submit(find_items, broad, '亂世千金ED?')
-            music_search = workers.submit(find_items, music_only, 'AI 亂世千金ED？')
+            music_search = workers.submit(find_items, music_only, '亂世千金ED?')
             expected = {theme_paths[ENDING_PATH]}
-            assert global_search.result() == music_search.result() == expected
+            global_items, music_items = global_search.result(), music_search.result()
+            assert global_items == music_items == expected, (global_items, music_items, expected)
         assert len(FakeSearch.received_clues) == before + 1, FakeSearch.received_clues
         assert find_items(broad, '亂世千金OP?') == {theme_paths[OPENING_PATH]}
         assert len(FakeSearch.received_clues) == before + 2, FakeSearch.received_clues
@@ -260,16 +274,16 @@ def main():
             assert '"errorEn"' in str(exc) and '"errorHans"' in str(exc) and 'Enter an HTTP or HTTPS' in str(exc), exc
         else:
             raise AssertionError('Invalid settings did not return localized errors.')
-        for phrase in ['AI simulate unavailable AI', 'AI Simulate unavailable AI?']:
+        for phrase in ['simulate unavailable AI', 'Simulate unavailable AI?']:
             request('/Items?' + urlencode({**base, 'searchTerm': phrase}), headers=headers)
         assert FakeSearch.received_clues.count('simulate unavailable AI') == 1 and 'Simulate unavailable AI?' not in FakeSearch.received_clues
         for clue in ['smoke trace filter candidate', 'smoke trace unmatched candidate']:
-            result = request('/Items?' + urlencode({**base, 'searchTerm': 'AI ' + clue}), headers=headers)
+            result = request('/Items?' + urlencode({**base, 'searchTerm': clue}), headers=headers)
             assert not field(result, 'Items'), result
             assert FakeSearch.received_clues.count(clue) == 1, FakeSearch.received_clues
         recent = request('/MediaClue/Recent', headers=headers)
         routes = {(field(row, 'Clue'), field(row, 'Route')) for row in recent}
-        assert {(RECALL_CLUE, 'knowledge'), (RECALL_CLUE, 'web'), (QUICK_THEME_CLUE, 'quick')} <= routes, routes
+        assert {(RECALL_CLUE, 'knowledge'), (PREMIERE_CLUE, 'web'), (QUICK_THEME_CLUE, 'quick')} <= routes, routes
         assert any(field(row, 'Route') == 'error' for row in recent), routes
         recalls_before = sum(1 for raw in FakeSearch.received_recalls if RECALL_CLUE in raw)
         forgotten = request('/MediaClue/Forget', {'Clue': RECALL_CLUE}, headers=headers)

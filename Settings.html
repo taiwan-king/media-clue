@@ -34,7 +34,7 @@
         <input name="TimeoutSeconds" id="mcTimeout" type="number" is="emby-input" min="0" max="3600" placeholder="0">
         <div class="fieldDescription" data-i18n="timeoutHelp"></div>
       </div>
-      <label class="emby-checkbox-label"><input name="AutoDetect" type="checkbox" is="emby-checkbox"><span data-i18n="autoDetect">Recognize clues automatically</span></label>
+      <label class="emby-checkbox-label"><input name="AutoDetect" type="checkbox" is="emby-checkbox"><span data-i18n="autoDetect">Automatically ask AI after a library miss</span></label>
       <div class="fieldDescription" data-i18n="autoDetectHelp"></div>
       <label class="emby-checkbox-label"><input name="ParallelWebSearch" type="checkbox" is="emby-checkbox"><span data-i18n="parallel">Start the web search together with the knowledge check</span></label>
       <div class="fieldDescription" data-i18n="parallelHelp"></div>
@@ -99,9 +99,9 @@
           modelHelp: "Models load automatically after you enter the URL and key.",
           stepSearch: "2. Search behavior",
           timeout: "Search wait limit (seconds, 0 for unlimited)",
-          timeoutHelp: "How long the search screen waits for AI. A search past the limit keeps running in the background; search the same clue again to see its result. Without a limit, a search that gets no answer from the AI service for 15 minutes is stopped.",
-          autoDetect: "Recognize clues automatically",
-          autoDetectHelp: "A search goes to AI when it asks for an opening or ending theme (OP, ED, opening theme…), or when it has at least 8 characters and ends with a question mark or contains a phrase such as “which movie” or “what song”. To send any search to AI, start it with ? or with AI and a space.",
+          timeoutHelp: "How long the search screen waits once AI processing begins. A search past the limit keeps running in the background; search the same clue again to see its result. Without a limit, a search that gets no answer from the AI service for 15 minutes is stopped.",
+          autoDetect: "Automatically ask AI after a library miss",
+          autoDetectHelp: "If the library returns no matches, Media Clue asks AI after the search text stays the same for 5 seconds. Native and cached results are available immediately.",
           parallel: "Start the web search together with the knowledge check",
           parallelHelp: "Titles the model does not know are found sooner, but every clue also uses a web search, even when the model already knew the answer.",
           reasoningEffort: "Reasoning effort",
@@ -160,9 +160,9 @@
           modelHelp: "填好網址和金鑰後，會自動載入模型清單。",
           stepSearch: "2. 搜尋方式",
           timeout: "搜尋等待上限（秒，0 表示不限）",
-          timeoutHelp: "搜尋畫面最多等 AI 多久。超過上限時畫面先返回，搜尋會在背景繼續完成，再搜一次同一線索就能看到結果。不限時的情況下，AI 服務 15 分鐘都沒有回應的搜尋會被停止。",
-          autoDetect: "自動辨識問句",
-          autoDetectHelp: "符合任一條件就會交給 AI：問片頭曲、片尾曲、主題曲或 OP、ED；或至少 8 個字，且以問號結尾，或含有「哪部」「有一部」「劇情是」等片語。想直接交給 AI，在開頭輸入 ? 或 AI 加空格即可。",
+          timeoutHelp: "AI 開始處理後，搜尋畫面最多等待多久。超過上限時畫面先返回，搜尋會在背景繼續完成，再搜一次同一線索就能看到結果。不限時的情況下，AI 服務 15 分鐘都沒有回應的搜尋會被停止。",
+          autoDetect: "查無館藏結果時自動詢問 AI",
+          autoDetectHelp: "找不到館藏結果時，伺服器收到的搜尋文字停留 5 秒，就會詢問 AI。館藏與有效的快取結果可直接顯示。",
           parallel: "知識判斷與網搜同時開始",
           parallelHelp: "模型不認得的作品會更快找到，但每個線索都會多用一次網搜，即使模型其實已經知道答案。",
           reasoningEffort: "推理強度",
@@ -221,9 +221,9 @@
           modelHelp: "填好网址和密钥后，会自动加载模型列表。",
           stepSearch: "2. 搜索方式",
           timeout: "搜索等待上限（秒，0 表示不限）",
-          timeoutHelp: "搜索界面最多等待 AI 多久。超过上限时界面先返回，搜索会在后台继续完成，再搜索一次同一线索就能看到结果。不限时的情况下，AI 服务 15 分钟都没有响应的搜索会被停止。",
-          autoDetect: "自动识别问句",
-          autoDetectHelp: "符合任一条件就会交给 AI：询问片头曲、片尾曲、主题曲或 OP、ED；或至少 8 个字，且以问号结尾，或包含“哪部”“有一部”“剧情是”等短语。想直接交给 AI，在开头输入 ? 或 AI 加空格即可。",
+          timeoutHelp: "AI 开始处理后，搜索界面最多等待多久。超过上限时界面先返回，搜索会在后台继续完成，再搜索一次同一线索就能看到结果。不限时的情况下，AI 服务 15 分钟都没有响应的搜索会被停止。",
+          autoDetect: "未命中媒体库时自动询问 AI",
+          autoDetectHelp: "未命中媒体库时，服务器收到的搜索文字停留 5 秒，就会询问 AI。媒体库和有效缓存结果可直接显示。",
           parallel: "知识判断与网页搜索同时开始",
           parallelHelp: "模型不认识的作品会更快找到，但每个线索都会多用一次网页搜索，即使模型其实已经知道答案。",
           reasoningEffort: "推理强度",

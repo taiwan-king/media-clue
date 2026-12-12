@@ -18,7 +18,6 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
     IUserManager users, IHttpContextAccessor requests, ILogger<SearchProvider> logger) : IInternalSearchProvider
 {
     private static readonly BaseItemKind[] Supported = [BaseItemKind.Movie, BaseItemKind.Series, BaseItemKind.Audio];
-    private static readonly string[] CluePhrases = ["哪部", "哪首", "哪一部", "哪一首", "哪齣", "有一部", "有首", "有一首", "劇情是", "歌詞有", "有部電影", "有一齣", "what movie", "what song", "which movie", "which song", "film where", "movie where", "song that", "的片頭曲", "的片尾曲", "的主題曲", "的插曲", "的片头曲", "的主题曲", "剧情是", "歌词有", "opening theme for", "opening theme of", "ending theme for", "ending theme of", "theme song for", "theme song from"];
     private static readonly string[] OpeningPhrases = ["片頭曲", "片头曲", "片頭歌", "片头歌", "opening theme", "opening song", "オープニング"];
     private static readonly string[] EndingPhrases = ["片尾曲", "片尾歌", "ending theme", "ending song", "エンディング"];
     private static readonly string[] ThemePhrases = ["主題曲", "主题曲", "theme song", "テーマソング"];
@@ -28,9 +27,7 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
     private static readonly Regex TrailingSeason = new(@"(?:\s*(?:第[0-9一二三四五六七八九十]+[季期](?:前半|後半|后半|上半|下半)?|(?:season|cour|part)\s+[0-9]+)\s*)+$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex RequestedSeason = new(@"第\s*(?<season>[0-9一二三四五六七八九十]+)\s*[季期]|(?<![0-9])(?<season>[0-9]+)\s*[季期]|\bseason\s*(?<season>[0-9]+)|\bS(?<season>[0-9]{1,2})\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex RequestedCour = new(@"(?<first>前半|上半)|(?<second>後半|后半|下半)|\b(?:cour|part)\s*(?<cour>[0-9]+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-    // Automatic detection waits for a real pause in typing; an explicit AI prefix needs only a short one.
-    private static readonly TimeSpan AutomaticPause = TimeSpan.FromMilliseconds(900);
-    private static readonly TimeSpan ExplicitPause = TimeSpan.FromMilliseconds(220);
+    private static readonly TimeSpan SearchIdle = TimeSpan.FromSeconds(5);
     public string Name => "Media Clue";
     public int Priority => 50;
     public MetadataPluginType Type => MetadataPluginType.SearchProvider;
@@ -53,7 +50,6 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
             GetClue(query.SearchTerm, config.AutoDetect) is not { } clue || searches.GetProviders()
                 .FirstOrDefault(x => x is IInternalSearchProvider && x.Name == "Database") is not { } database)
             return [];
-        var explicitSearch = HasAiPrefix(query.SearchTerm?.TrimStart() ?? string.Empty);
         var themes = IsThemeClue(clue);
         var kinds = EligibleKinds(query, themes);
         if (kinds.Length == 0) return [];
@@ -65,13 +61,6 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
         // Search-as-you-type sends every pause as a new clue. Track the latest clue per user and device so partial
         // clues are skipped and background searches nobody needs any more are stopped.
         var owner = id.ToString("N") + ":" + LogValue(http?.User.FindFirst("Jellyfin-DeviceId")?.Value);
-        var limit = AiClient.WaitLimit(config);
-        TimeSpan? Remaining()
-        {
-            if (limit is not { } total) return null;
-            var left = total - Stopwatch.GetElapsedTime(started);
-            return left > TimeSpan.Zero ? left : TimeSpan.Zero;
-        }
         var series = themes ? GetSeriesHint(clue) : null;
         Func<CancellationToken, Task<LibraryTrackHint[]>>? findHints = series is { } show
             ? token => FindTrackHintsAsync(database, id, show, token)
@@ -80,46 +69,61 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
         void Note(string route, Candidate[] found, int matched, MediaClueException? error = null) =>
             ai.Record(new ClueRecord(DateTimeOffset.UtcNow, clue, route, ClueRecord.Describe(found), ClueRecord.SourcesOf(found), matched,
             (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, error?.Message, error?.EnglishMessage));
-        ai.NoteSearch(owner, clue);
+        async Task<SearchResult[]> RecallMatchesAsync(Candidate[] recalled)
+        {
+            var matches = await LookupAsync(database, query, recalled, kinds, ReadVisible, ct);
+            var hits = matches.Take(Math.Clamp(query.Limit ?? 12, 1, 30)).ToArray();
+            if (hits.Length > 0)
+            {
+                Note("knowledge", recalled, hits.Length);
+                logger.LogInformation("Media Clue {Search} request {Request}: knowledge pass found {MatchCount} library matches.",
+                    reference, request, hits.Length);
+            }
+            return hits;
+        }
+
+        var observedAt = ai.NoteSearch(owner, clue);
         try
         {
-            await Task.Delay(explicitSearch ? ExplicitPause : AutomaticPause, ct);
-            if (!ai.IsLatest(owner, clue))
+            if (await HasLibraryResultsAsync(database, query, id, clue, themes, ReadVisible, ct)) return [];
+            var verified = !themes && ai.HasVerifiedOutcome(config, id, clue);
+            var cachedRecall = !themes && !verified ? ai.CachedRecall(config, clue) : null;
+            if (cachedRecall is { Length: > 0 } && ai.IsLatest(owner, observedAt))
             {
-                logger.LogDebug("Media Clue {Search} request {Request}: a newer search from the same device replaced this clue.", reference, request);
+                var hits = await RecallMatchesAsync(cachedRecall);
+                if (hits.Length > 0) return hits;
+            }
+
+            var webReady = themes ? ai.HasOutcome(config, id, clue, findHints) : verified;
+            var idleRemaining = SearchIdle - Stopwatch.GetElapsedTime(observedAt);
+            if (!webReady && idleRemaining > TimeSpan.Zero) await Task.Delay(idleRemaining, ct);
+            if (!ai.IsLatest(owner, observedAt))
+            {
+                logger.LogDebug("Media Clue {Search} request {Request}: newer search text replaced this clue.", reference, request);
                 return [];
             }
-            if (!explicitSearch && await HasExactTitleAsync(database, id, clue, ReadVisible, ct))
+
+            var aiStarted = Stopwatch.GetTimestamp();
+            var limit = AiClient.WaitLimit(config);
+            TimeSpan? Remaining()
             {
-                logger.LogDebug("Media Clue {Search} request {Request}: exact library title took priority.", reference, request);
-                return [];
+                if (limit is not { } total) return null;
+                var left = total - Stopwatch.GetElapsedTime(aiStarted);
+                return left > TimeSpan.Zero ? left : TimeSpan.Zero;
             }
+
             logger.LogInformation("Media Clue {Search} request {Request}: {Client} {ClientVersion}, item types {ItemTypes}, limited to library {Scoped}.",
                 reference, request, client, version, string.Join(",", kinds), query.ParentId is { } parentId && parentId != Guid.Empty);
-            // Optional: start the web search with the knowledge pass, so titles the model does not know are found sooner.
             if (!themes && config.ParallelWebSearch && !ai.HasOutcome(config, id, clue, null))
                 ai.Prefetch(config, id, clue, owner, reference, request, null);
-                // An explicit request asks for a verified answer. Once the background web search has one, it replaces
-                // the knowledge answer, so a clue that starts with AI or ? is not stuck on the model's memory.
-                var verified = explicitSearch && ai.HasVerifiedOutcome(config, id, clue);
-                var seasonRequest = themes ? ReadSeasonRequest(clue) : default;
-                if (!themes && !verified)
-                {
-                // Well-known works rarely need the web. The library match is the check on the model's answer.
+            var seasonRequest = themes ? ReadSeasonRequest(clue) : default;
+            if (!themes && !verified && cachedRecall is null)
+            {
                 var recalled = await RecallAsync(config, clue, owner, Remaining(), reference, request, ct);
                 if (recalled.Length > 0)
                 {
-                    var known = await LookupAsync(database, query, recalled, kinds, ReadVisible, ct);
-                    if (known.Count > 0)
-                    {
-                        var hits = known.Take(Math.Clamp(query.Limit ?? 12, 1, 30)).ToArray();
-                        Note("knowledge", recalled, hits.Length);
-                        logger.LogInformation("Media Clue {Search} request {Request}: knowledge pass found {MatchCount} library matches; web search not needed.",
-                            reference, request, hits.Length);
-                        // Show this answer now and verify it in the background. The verified list replaces it on the next search.
-                        if (explicitSearch) ai.Prefetch(config, id, clue, owner, reference, request, null);
-                        return hits;
-                    }
+                    var hits = await RecallMatchesAsync(recalled);
+                    if (hits.Length > 0) return hits;
                 }
             }
             if (themes && findHints is not null && series is not null && !ai.HasOutcome(config, id, clue, findHints))
@@ -326,22 +330,8 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
     internal static string? GetClue(string? input, bool auto)
     {
         var query = input?.Trim();
-        if (string.IsNullOrEmpty(query) || query.Length > 600) return null;
-        if (HasAiPrefix(query))
-        {
-            var clue = query[PrefixLength(query)..].Trim();
-            return clue.Length >= 3 ? clue : null;
-        }
-        return auto && (IsThemeClue(query) || query.Length >= 8 && (query.EndsWith('?') || query.EndsWith('？') ||
-            CluePhrases.Any(text => query.Contains(text, StringComparison.OrdinalIgnoreCase)))) ? query : null;
+        return auto && query is { Length: > 0 and <= 600 } ? query : null;
     }
-
-    private static bool HasAiPrefix(string query) => PrefixLength(query) > 0;
-
-    // "AI " (or "AI:") and a leading question mark both start a search explicitly.
-    private static int PrefixLength(string query) =>
-        query.StartsWith("AI ", StringComparison.OrdinalIgnoreCase) || query.StartsWith("AI:", StringComparison.OrdinalIgnoreCase) ||
-        query.StartsWith("AI：", StringComparison.OrdinalIgnoreCase) ? 3 : query.StartsWith('?') || query.StartsWith('？') ? 1 : 0;
 
     internal static bool IsThemeClue(string query) => GetThemeRoles(query) != ThemeRoles.None;
 
@@ -368,16 +358,17 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
     private static bool ContainsAny(string query, string[] phrases) =>
         phrases.Any(phrase => query.Contains(phrase, StringComparison.OrdinalIgnoreCase));
 
-    private static async Task<bool> HasExactTitleAsync(ISearchProvider database, Guid userId, string clue,
-        Func<Guid, BaseItem?> readVisible, CancellationToken ct)
+    private static async Task<bool> HasLibraryResultsAsync(ISearchProvider database, SearchProviderQuery query, Guid userId,
+        string clue, bool themes, Func<Guid, BaseItem?> readVisible, CancellationToken ct)
     {
-        // Some official titles contain question marks or common clue phrases. Only an explicit
-        // AI request overrides an exact title already visible to this user.
+        // Clients request media categories separately. Use the same library scope for the fast check in each category.
         var hits = await database.SearchAsync(new SearchProviderQuery
         {
-            SearchTerm = clue, UserId = userId, IncludeItemTypes = Supported, Limit = 12
+            SearchTerm = clue, UserId = userId, ParentId = query.ParentId, IncludeItemTypes = Supported, Limit = 12
         }, ct);
-        return hits.Any(hit => readVisible(hit.ItemId) is { } item && (Same(clue, item.Name) || Same(clue, item.OriginalTitle)));
+        // A partial song title can belong to a theme request for the entire series.
+        return hits.Any(hit => readVisible(hit.ItemId) is { } item &&
+            (!themes || Same(clue, item.Name) || Same(clue, item.OriginalTitle)));
     }
 
     private static async Task<List<SearchResult>> LookupAsync(ISearchProvider database, SearchProviderQuery query,
@@ -409,11 +400,13 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
             {
                 if (!ids.Add(item.Id)) continue;
                 var score = Math.Max(75f, 98f - jobs[j].Index);
-                if (item is Audio audio && Same(jobs[j].Candidate.Album, audio.Album)) score += 1f;
+                var candidate = jobs[j].Candidate;
+                var preferredVersion = item is Audio audio ? Same(candidate.Album, audio.Album) : MatchesEditionYear(candidate, item);
+                if (preferredVersion) score += 1f;
                 results.Add(new SearchResult(item.Id, score));
             }
         }
-        return results;
+        return results.OrderByDescending(result => result.Score).ToList();
     }
 
     private static BaseItemKind KindOf(Candidate candidate) => candidate.Kind switch
@@ -423,11 +416,13 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
         _ => BaseItemKind.Movie
     };
 
+    internal static bool MatchesEditionYear(Candidate candidate, BaseItem item) =>
+        candidate.Year is { } year && (item.ProductionYear == year || item.PremiereDate?.Year == year);
+
     internal static bool Matches(Candidate candidate, BaseItem item)
     {
         if (item is not Audio audio)
-            return candidate.Names.Any(alias => Same(alias, item.Name) || Same(alias, item.OriginalTitle)) &&
-                (candidate.Year is null || item.ProductionYear is null || item.ProductionYear == candidate.Year);
+            return candidate.Names.Any(alias => Same(alias, item.Name) || Same(alias, item.OriginalTitle));
 
         if (!candidate.Names.Any(alias => SameTrackTitle(alias, audio.Name) || SameTrackTitle(alias, audio.OriginalTitle))) return false;
         var artists = audio.Artists.Where(artist => !string.IsNullOrWhiteSpace(artist)).ToArray();
