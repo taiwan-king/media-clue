@@ -103,6 +103,8 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
 
         try
         {
+            if (SymbolKey(clue) is { } literal)
+                return kinds.Contains(BaseItemKind.Audio) ? SymbolTracks(query, clue, literal, ct).Take(query.Limit ?? 12).ToArray() : [];
             if (await HasLibraryResultsAsync(database, query, id, clue, themes, ReadVisible, ct)) return [];
             var webReady = ai.HasOutcome(config, id, clue, findHints, lookup);
             var allowRecall = !themes && lookup is null && (!webReady || !ai.HasVerifiedOutcome(config, id, clue, lookup));
@@ -345,7 +347,8 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
             if (end == text.Length) return null;
         }
         var title = leading.Success ? leading.Groups["title"].Value : text[..end];
-        title = title.Trim(' ', ':', '：', '「', '」', '『', '』', '《', '》', '"', '的', 'の');
+        title = title.Trim(' ', ':', '：', '「', '」', '『', '』', '《', '》', '"');
+        if (title.Length > 2 && title[^1] is '的' or 'の') title = title[..^1].TrimEnd();
         title = TrailingSeason.Replace(title, string.Empty).Trim();
         return title.Length is >= 2 and <= 100 ? title : null;
     }
@@ -365,11 +368,13 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
         foreach (var term in terms)
         {
             ct.ThrowIfCancellationRequested();
-            var hits = await database.SearchAsync(new SearchProviderQuery
+            var request = new SearchProviderQuery
             {
                 SearchTerm = term, UserId = userId, ParentId = parentId == Guid.Empty ? null : parentId,
                 IncludeItemTypes = kinds, Limit = 8
-            }, ct);
+            };
+            var hits = kinds.Contains(BaseItemKind.Audio) && SymbolKey(term) is { } literal
+                ? SymbolTracks(request, term, literal, ct) : await database.SearchAsync(request, ct);
             foreach (var hit in hits.Take(8))
             {
                 ct.ThrowIfCancellationRequested();
@@ -496,14 +501,40 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
             (!themes || Same(clue, item.Name) || Same(clue, item.OriginalTitle)));
     }
 
-    private static Task<IReadOnlyList<SearchResult>> SearchAliasAsync(ISearchProvider database, SearchProviderQuery query,
-        BaseItemKind kind, string alias, CancellationToken ct) => database.SearchAsync(new SearchProviderQuery
+    // An exact Name filter reaches the cleaned-name bucket even when text search has no tokens.
+    // Filter on the actual title before applying any limit. Other symbol titles share this bucket.
+    private IReadOnlyList<SearchResult> SymbolTracks(SearchProviderQuery query, string title, string key, CancellationToken ct)
     {
-        SearchTerm = alias, UserId = query.UserId, ParentId = query.ParentId,
-        IncludeItemTypes = [kind], MediaTypes = query.MediaTypes, Limit = 12
-    }, ct);
+        ct.ThrowIfCancellationRequested();
+        if (query.UserId is not { } id || users.GetUserById(id) is not { } user) return [];
+        var tracks = library.GetItemList(new InternalItemsQuery(user)
+        {
+            Name = title, ParentId = query.ParentId ?? Guid.Empty, Recursive = true, IncludeItemTypes = [BaseItemKind.Audio],
+            MediaTypes = query.MediaTypes ?? [], EnableTotalRecordCount = false
+        }, allowExternalContent: false);
+        var hits = new List<SearchResult>();
+        foreach (var track in tracks)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (track is Audio && SymbolKey(track.Name) == key && library.GetItemById<Audio>(track.Id, user) is not null)
+                hits.Add(new SearchResult(track.Id, 100f));
+        }
+        return hits;
+    }
 
-    private static async Task<List<SearchResult>> LookupAsync(ISearchProvider database, SearchProviderQuery query,
+    private Task<IReadOnlyList<SearchResult>> SearchAliasAsync(ISearchProvider database, SearchProviderQuery query,
+        BaseItemKind kind, string alias, CancellationToken ct)
+    {
+        if (kind == BaseItemKind.Audio && SymbolKey(alias) is { } literal)
+            return Task.FromResult(SymbolTracks(query, alias, literal, ct));
+        return database.SearchAsync(new SearchProviderQuery
+        {
+            SearchTerm = alias, UserId = query.UserId, ParentId = query.ParentId,
+            IncludeItemTypes = [kind], MediaTypes = query.MediaTypes, Limit = 12
+        }, ct);
+    }
+
+    private async Task<List<SearchResult>> LookupAsync(ISearchProvider database, SearchProviderQuery query,
         Candidate[] candidates, BaseItemKind[] kinds, Func<Guid, BaseItem?> readVisible,
         Func<BaseItemKind, Dictionary<string, string>, IReadOnlyList<BaseItem>> readByProviderId, CancellationToken ct,
         Func<Guid[], IReadOnlyList<BaseItem>>? readTracks = null, Action<int, string>? reject = null,
@@ -656,18 +687,38 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
         return separator > 0 && Same(name, local[..separator]);
     }
 
-    private static bool WithinSeries(string? local, string series)
+    internal static bool WithinSeries(string? local, string series)
     {
         if (Same(local, series)) return true;
-        if (string.IsNullOrWhiteSpace(local) || string.IsNullOrWhiteSpace(series) || series.Trim().Length < 3) return false;
+        if (string.IsNullOrWhiteSpace(local) || string.IsNullOrWhiteSpace(series) || series.Trim().Length < 2) return false;
         var title = series.Normalize(NormalizationForm.FormKC).Trim();
         var label = local.Normalize(NormalizationForm.FormKC).Trim();
         if (label.Length <= title.Length || !label.StartsWith(title, StringComparison.OrdinalIgnoreCase)) return false;
-        return !char.IsLetterOrDigit(label[title.Length]) || title[^1] > 127 && label[title.Length] > 127;
+        // A two-letter abbreviation can introduce a localized title (AB星空), but AB is not a prefix of Able.
+        var next = label[title.Length];
+        return !char.IsLetterOrDigit(next) || IsEastAsian(next) || IsEastAsian(title[^1]);
     }
 
-    internal static bool SameTrackTitle(string title, string? local) => Same(title, local) ||
-        (local is not null && Same(title, TrackNumber.Replace(local.Normalize(NormalizationForm.FormKC), string.Empty)));
+    private static bool IsEastAsian(char c) => c is >= '\u3040' and <= '\u30ff' or >= '\u3400' and <= '\u9fff' or >= '\uac00' and <= '\ud7af';
+
+    // Jellyfin's ordinary search discards punctuation. Never compare two empty alphanumeric keys.
+    internal static string? SymbolKey(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return null;
+        var value = TrackNumber.Replace(name.Normalize(NormalizationForm.FormKC), string.Empty);
+        if (value.EnumerateRunes().Any(Rune.IsLetterOrDigit) ||
+            !value.EnumerateRunes().Any(r => Rune.IsSymbol(r) || Rune.IsPunctuation(r))) return null;
+        return string.Concat(value.Where(ch => !char.IsWhiteSpace(ch) && ch is not ('\ufe0e' or '\ufe0f')));
+    }
+
+    internal static bool SameTrackTitle(string title, string? local)
+    {
+        if (string.IsNullOrWhiteSpace(local)) return false;
+        var symbols = SymbolKey(title);
+        var other = SymbolKey(local);
+        if (symbols is not null || other is not null) return symbols is not null && symbols == other;
+        return Same(title, local) || Same(title, TrackNumber.Replace(local.Normalize(NormalizationForm.FormKC), string.Empty));
+    }
 
     private static bool Same(string? left, string? right)
     {
