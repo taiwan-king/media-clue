@@ -410,11 +410,13 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
             {
                 if (!ids.Add(item.Id)) continue;
                 var score = Math.Max(75f, 98f - jobs[j].Index);
-                if (item is Audio audio && Same(jobs[j].Candidate.Album, audio.Album)) score += 1f;
+                var candidate = jobs[j].Candidate;
+                var preferredVersion = item is Audio audio ? Same(candidate.Album, audio.Album) : MatchesEditionYear(candidate, item);
+                if (preferredVersion) score += 1f;
                 results.Add(new SearchResult(item.Id, score));
             }
         }
-        return results;
+        return results.OrderByDescending(result => result.Score).ToList();
     }
 
     private static BaseItemKind KindOf(Candidate candidate) => candidate.Kind switch
@@ -424,12 +426,13 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
         _ => BaseItemKind.Movie
     };
 
+    internal static bool MatchesEditionYear(Candidate candidate, BaseItem item) =>
+        candidate.Year is { } year && (item.ProductionYear == year || item.PremiereDate?.Year == year);
+
     internal static bool Matches(Candidate candidate, BaseItem item)
     {
         if (item is not Audio audio)
-            return candidate.Names.Any(alias => Same(alias, item.Name) || Same(alias, item.OriginalTitle)) &&
-                (candidate.Year is null || item.ProductionYear is null || item.ProductionYear == candidate.Year ||
-                 item.PremiereDate?.Year == candidate.Year);
+            return candidate.Names.Any(alias => Same(alias, item.Name) || Same(alias, item.OriginalTitle));
 
         if (!candidate.Names.Any(alias => SameTrackTitle(alias, audio.Name) || SameTrackTitle(alias, audio.OriginalTitle))) return false;
         var artists = audio.Artists.Where(artist => !string.IsNullOrWhiteSpace(artist)).ToArray();
