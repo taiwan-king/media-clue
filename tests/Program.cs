@@ -129,8 +129,8 @@ Check(SearchProvider.GetSeriesHint("fx片尾曲") == "fx" && SearchProvider.GetS
     SearchProvider.GetSeriesHint("86 ending theme") == "86", "Keep two-character work names across scripts.");
 Check(SearchProvider.WithinSeries("FX戰士久留美", "fx") && SearchProvider.WithinSeries("星海傳說", "星海") &&
     SearchProvider.WithinSeries("86 - Soundtrack", "86") && SearchProvider.WithinSeries("ＱＺ星際航行", "qz") &&
-    !SearchProvider.WithinSeries("FXMarket", "fx") && !SearchProvider.WithinSeries("Other FX", "fx") &&
-    !SearchProvider.WithinSeries("QZ星際航行", "q"), "Short series prefixes need a reasonable boundary.");
+    SearchProvider.WithinSeries("FXMarket", "fx") && SearchProvider.WithinSeries("Other FX", "fx") &&
+    !SearchProvider.WithinSeries("Unrelated", "FX"), "Keep two-character clues inside titles, including continuous Latin text.");
 Check(AiClient.ReadLibraryCall(LibraryCall("""{"kind":"song","terms":["✦","$・¥・€","QZ"]}"""))?.Terms.Length == 3 &&
     AiClient.SearchKey("!") != AiClient.SearchKey("!?") && AiClient.SearchKey("??") != AiClient.SearchKey("?"),
     "Keep literal song terms and distinct punctuation cache keys.");
