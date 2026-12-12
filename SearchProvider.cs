@@ -102,9 +102,8 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
         {
             if (await HasLibraryResultsAsync(database, query, id, clue, themes, ReadVisible, ct)) return [];
             var webReady = ai.HasOutcome(config, id, clue, findHints, lookup);
-            var verified = !themes && webReady && ai.HasVerifiedOutcome(config, id, clue, lookup);
-            var allowRecall = !themes && !verified && (lookup is null || config.ParallelWebSearch);
-            var cachedRecall = allowRecall && (lookup is null || webReady) ? ai.CachedRecall(config, clue) : null;
+            var allowRecall = !themes && lookup is null && (!webReady || !ai.HasVerifiedOutcome(config, id, clue, lookup));
+            var cachedRecall = allowRecall ? ai.CachedRecall(config, clue) : null;
             if (cachedRecall is { Length: > 0 } && ai.IsLatest(owner, observedAt))
             {
                 var hits = await RecallMatchesAsync(cachedRecall);
@@ -130,8 +129,6 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
 
             logger.LogInformation("Media Clue {Search} request {Request}: {Client} {ClientVersion}, item types {ItemTypes}, media {Media}, limited to library {Scoped}.",
                 reference, request, client, version, string.Join(",", kinds), string.Join(",", (query.MediaTypes ?? []).Select(t => t.ToString())), query.ParentId is { } parentId && parentId != Guid.Empty);
-            if (!themes && config.ParallelWebSearch && !webReady)
-                ai.Prefetch(config, id, clue, owner, reference, request, null, lookup);
             var seasonRequest = themes ? ReadSeasonRequest(clue) : default;
             if (allowRecall && cachedRecall is null)
             {
