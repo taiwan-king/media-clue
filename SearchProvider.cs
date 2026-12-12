@@ -23,6 +23,7 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
     private static readonly string[] EndingPhrases = ["片尾曲", "片尾歌", "ending theme", "ending song", "エンディング"];
     private static readonly string[] ThemePhrases = ["主題曲", "主题曲", "theme song", "テーマソング"];
     private static readonly Regex ThemeAbbreviation = new(@"(?<![a-z0-9])(?:OP|ED)(?:[1-9][0-9]?)?(?![a-z0-9])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex ShortMediaQuestion = new(@"^(?:吃|找|唱|穿越|有|會|会)[\u3400-\u9FFF]{2,}(?:動漫|动漫|動畫|动画|電影|电影|影集|歌曲)\s*[?？]$", RegexOptions.CultureInvariant);
     private static readonly Regex TrackNumber = new(@"^\s*(?:[0-9]{1,3}[.、)_:–-]\s+|\[[0-9]{1,3}\]\s*)", RegexOptions.CultureInvariant);
     private static readonly Regex LeadingThemeTitle = new(@"^(?:what\s+(?:is|are)\s+)?(?:the\s+)?(?:(?:opening|ending)\s+(?:theme|song)|op|ed)\s+(?:of|from|for)\s+(?<title>.+)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex TrailingSeason = new(@"(?:\s*(?:第[0-9一二三四五六七八九十]+[季期](?:前半|後半|后半|上半|下半)?|(?:season|cour|part)\s+[0-9]+)\s*)+$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -332,7 +333,7 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
             var clue = query[PrefixLength(query)..].Trim();
             return clue.Length >= 3 ? clue : null;
         }
-        return auto && (IsThemeClue(query) || query.Length >= 8 && (query.EndsWith('?') || query.EndsWith('？') ||
+        return auto && (IsThemeClue(query) || ShortMediaQuestion.IsMatch(query) || query.Length >= 8 && (query.EndsWith('?') || query.EndsWith('？') ||
             CluePhrases.Any(text => query.Contains(text, StringComparison.OrdinalIgnoreCase)))) ? query : null;
     }
 
@@ -427,7 +428,8 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
     {
         if (item is not Audio audio)
             return candidate.Names.Any(alias => Same(alias, item.Name) || Same(alias, item.OriginalTitle)) &&
-                (candidate.Year is null || item.ProductionYear is null || item.ProductionYear == candidate.Year);
+                (candidate.Year is null || item.ProductionYear is null || item.ProductionYear == candidate.Year ||
+                 item.PremiereDate?.Year == candidate.Year);
 
         if (!candidate.Names.Any(alias => SameTrackTitle(alias, audio.Name) || SameTrackTitle(alias, audio.OriginalTitle))) return false;
         var artists = audio.Artists.Where(artist => !string.IsNullOrWhiteSpace(artist)).ToArray();
