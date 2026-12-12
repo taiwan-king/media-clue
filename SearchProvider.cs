@@ -6,6 +6,7 @@ using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Audio;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Configuration;
+using MediaBrowser.Model.Entities;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
 
@@ -66,12 +67,18 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
             ? token => FindTrackHintsAsync(database, id, show, token)
             : null;
         BaseItem? ReadVisible(Guid itemId) => library.GetItemById<BaseItem>(itemId, user);
+        IReadOnlyList<BaseItem> ReadByProviderId(BaseItemKind kind, Dictionary<string, string> ids) =>
+            library.GetItemList(new InternalItemsQuery(user)
+            {
+                ParentId = query.ParentId ?? Guid.Empty, Recursive = true, IncludeItemTypes = [kind],
+                MediaTypes = query.MediaTypes ?? [], HasAnyProviderId = ids, Limit = 12, EnableTotalRecordCount = false
+            }, allowExternalContent: false);
         void Note(string route, Candidate[] found, int matched, MediaClueException? error = null) =>
             ai.Record(new ClueRecord(DateTimeOffset.UtcNow, clue, route, ClueRecord.Describe(found), ClueRecord.SourcesOf(found), matched,
             (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, error?.Message, error?.EnglishMessage));
         async Task<SearchResult[]> RecallMatchesAsync(Candidate[] recalled)
         {
-            var matches = await LookupAsync(database, query, recalled, kinds, ReadVisible, ct);
+            var matches = await LookupAsync(database, query, recalled, kinds, ReadVisible, ReadByProviderId, ct);
             var hits = matches.Take(Math.Clamp(query.Limit ?? 12, 1, 30)).ToArray();
             if (hits.Length > 0)
             {
@@ -138,7 +145,7 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
                     {
                         SeriesNames = [.. (candidate.SeriesNames ?? []), series]
                     }).ToArray();
-                    var known = await LookupAsync(database, query, labeled, kinds, ReadVisible, ct);
+                    var known = await LookupAsync(database, query, labeled, kinds, ReadVisible, ReadByProviderId, ct);
                     if (known.Count > 0)
                     {
                         var hits = known.Take(Math.Max(1, query.Limit ?? int.MaxValue)).ToArray();
@@ -155,7 +162,7 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
                 SeriesNames = [.. (candidate.SeriesNames ?? []), series]
             }).ToArray();
             var matchStart = Stopwatch.GetTimestamp();
-            var matches = await LookupAsync(database, query, candidates, kinds, ReadVisible, ct);
+            var matches = await LookupAsync(database, query, candidates, kinds, ReadVisible, ReadByProviderId, ct);
             var limitCount = themes ? Math.Max(1, query.Limit ?? int.MaxValue) : Math.Clamp(query.Limit ?? 12, 1, 30);
             var results = matches.Take(limitCount).ToArray();
             Note("web", candidates, results.Length);
@@ -372,13 +379,16 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
     }
 
     private static async Task<List<SearchResult>> LookupAsync(ISearchProvider database, SearchProviderQuery query,
-        Candidate[] candidates, BaseItemKind[] kinds, Func<Guid, BaseItem?> readVisible, CancellationToken ct)
+        Candidate[] candidates, BaseItemKind[] kinds, Func<Guid, BaseItem?> readVisible,
+        Func<BaseItemKind, Dictionary<string, string>, IReadOnlyList<BaseItem>> readByProviderId, CancellationToken ct)
     {
-        // Each alias is an independent library query. Run a few at once, then merge in candidate order.
-        var jobs = candidates.Select((candidate, index) => (Candidate: candidate, Index: index, Kind: KindOf(candidate)))
+        var eligible = candidates.Select((candidate, index) => (Candidate: candidate, Index: index, Kind: KindOf(candidate)))
             .Where(job => kinds.Contains(job.Kind))
-            .SelectMany(job => job.Candidate.Names.Select(alias => (job.Candidate, job.Index, job.Kind, Alias: alias)))
+            .Select(job => (job.Candidate, job.Index, job.Kind, ProviderIds: ReadProviderIds(job.Candidate)))
             .ToArray();
+        // Collect exact ID and independent title hits, then deduplicate across sources and aliases.
+        var jobs = eligible.SelectMany(job => job.Candidate.Names.Select(alias =>
+            (job.Candidate, job.Index, job.Kind, job.ProviderIds, Alias: alias))).ToArray();
         var found = new BaseItem[jobs.Length][];
         await Parallel.ForEachAsync(Enumerable.Range(0, jobs.Length), new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = ct },
             async (j, token) =>
@@ -390,24 +400,68 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
                     IncludeItemTypes = [job.Kind], MediaTypes = query.MediaTypes, Limit = 12
                 }, token);
                 found[j] = hits.Select(hit => readVisible(hit.ItemId)).OfType<BaseItem>()
-                    .Where(item => Matches(job.Candidate, item)).ToArray();
+                    .Where(item => !ConflictingProviderId(item, job.ProviderIds) && Matches(job.Candidate, item)).ToArray();
             });
         var results = new List<SearchResult>();
         var ids = new HashSet<Guid>();
+        void Add(BaseItem item, Candidate candidate, int rank, float identityBoost)
+        {
+            if (!ids.Add(item.Id)) return;
+            var score = Math.Max(75f, 98f - rank) + identityBoost;
+            var preferredVersion = item is Audio audio ? Same(candidate.Album, audio.Album) : MatchesEditionYear(candidate, item);
+            if (preferredVersion) score += 1f;
+            results.Add(new SearchResult(item.Id, Math.Min(100f, score)));
+        }
+        foreach (var job in eligible.Where(job => job.ProviderIds.Count > 0))
+        {
+            ct.ThrowIfCancellationRequested();
+            foreach (var item in readByProviderId(job.Kind, job.ProviderIds))
+            {
+                if (readVisible(item.Id) is { } visible && !ConflictingProviderId(visible, job.ProviderIds))
+                    Add(visible, job.Candidate, job.Index, 2f);
+            }
+        }
         for (var j = 0; j < jobs.Length; j++)
         {
-            foreach (var item in found[j])
-            {
-                if (!ids.Add(item.Id)) continue;
-                var score = Math.Max(75f, 98f - jobs[j].Index);
-                var candidate = jobs[j].Candidate;
-                var preferredVersion = item is Audio audio ? Same(candidate.Album, audio.Album) : MatchesEditionYear(candidate, item);
-                if (preferredVersion) score += 1f;
-                results.Add(new SearchResult(item.Id, score));
-            }
+            foreach (var item in found[j]) Add(item, jobs[j].Candidate, jobs[j].Index, 0f);
         }
         return results.OrderByDescending(result => result.Score).ToList();
     }
+
+    internal static Dictionary<string, string> ReadProviderIds(Candidate candidate)
+    {
+        var ids = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var url in candidate.IdentityUrls ?? [])
+        {
+            if (url.Length > 2048 || !Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != "https" ||
+                uri.UserInfo.Length != 0 || !uri.IsDefaultPort) continue;
+            var path = uri.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            if (path.Length < 2) continue;
+            var value = path[1];
+            switch (uri.IdnHost)
+            {
+                case "imdb.com" or "www.imdb.com" when candidate.Kind is "movie" or "series" && path[0] == "title":
+                    if (value.Length is >= 9 and <= 14 && value.StartsWith("tt", StringComparison.Ordinal) && value[2..].All(char.IsAsciiDigit))
+                        ids.TryAdd(MetadataProvider.Imdb.ToString(), value);
+                    break;
+                case "themoviedb.org" or "www.themoviedb.org" when
+                    (candidate.Kind == "movie" && path[0] == "movie") || (candidate.Kind == "series" && path[0] == "tv"):
+                    var tmdb = value.Split('-', 2)[0];
+                    if (tmdb.All(char.IsAsciiDigit) && int.TryParse(tmdb, out var number) && number > 0)
+                        ids.TryAdd(MetadataProvider.Tmdb.ToString(), tmdb);
+                    break;
+                case "musicbrainz.org" or "www.musicbrainz.org" when candidate.Kind == "song" && path[0] == "recording":
+                    if (Guid.TryParseExact(value, "D", out var recording) && recording != Guid.Empty)
+                        ids.TryAdd(MetadataProvider.MusicBrainzRecording.ToString(), recording.ToString("D"));
+                    break;
+            }
+        }
+        return ids;
+    }
+
+    private static bool ConflictingProviderId(BaseItem item, Dictionary<string, string> ids) =>
+        ids.Any(pair => item.ProviderIds.TryGetValue(pair.Key, out var local) && !string.IsNullOrWhiteSpace(local) &&
+            !string.Equals(local, pair.Value, StringComparison.OrdinalIgnoreCase));
 
     private static BaseItemKind KindOf(Candidate candidate) => candidate.Kind switch
     {
