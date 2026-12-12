@@ -38,8 +38,6 @@
       <div class="fieldDescription" data-i18n="autoDetectHelp"></div>
       <label class="emby-checkbox-label"><input name="UseLibraryTool" type="checkbox" is="emby-checkbox"><span data-i18n="libraryTool">Let AI search the library</span></label>
       <div class="fieldDescription" data-i18n="libraryToolHelp"></div>
-      <label class="emby-checkbox-label"><input name="ParallelWebSearch" type="checkbox" is="emby-checkbox"><span data-i18n="parallel">Start the web search together with the knowledge check</span></label>
-      <div class="fieldDescription" data-i18n="parallelHelp"></div>
       <div class="selectContainer">
         <label for="mcEffort" data-i18n="reasoningEffort">Reasoning effort</label>
         <select name="ReasoningEffort" id="mcEffort" is="emby-select">
@@ -105,9 +103,7 @@
           autoDetect: "Automatically ask AI after a library miss",
           autoDetectHelp: "If the library returns no matches, Media Clue asks AI after the search text stays the same for 5 seconds. Native and cached results are available immediately.",
           libraryTool: "Let AI search the library (Function Calling)",
-          libraryToolHelp: "Before web verification, AI can request up to 24 matches visible to the current account. The provider receives titles, original titles, years, artists and albums. Quick answers can still appear first with parallel search or for theme songs.",
-          parallel: "Start the web search together with the knowledge check",
-          parallelHelp: "Titles the model does not know are found sooner, but every clue also uses a web search, even when the model already knew the answer.",
+          libraryToolHelp: "Before web verification, AI can request up to 24 matches visible to the current account. The provider receives titles, original titles, years, artists and albums. Theme searches can show quick matches while web verification runs.",
           reasoningEffort: "Reasoning effort",
           searchContextSize: "Web search context size",
           useDefault: "Service default",
@@ -168,9 +164,7 @@
           autoDetect: "查無館藏結果時自動詢問 AI",
           autoDetectHelp: "找不到館藏結果時，伺服器收到的搜尋文字停留 5 秒，就會詢問 AI。館藏與有效的快取結果可直接顯示。",
           libraryTool: "允許 AI 查詢館藏（Function Calling）",
-          libraryToolHelp: "網搜查證前，AI 可請插件查詢目前帳號可見的館藏。每次最多送出 24 筆名稱、原名、年份、歌手與專輯資料給 AI 服務。開啟同步搜尋或查詢主題曲時，仍可先顯示快速判斷結果。",
-          parallel: "知識判斷與網搜同時開始",
-          parallelHelp: "模型不認得的作品會更快找到，但每個線索都會多用一次網搜，即使模型其實已經知道答案。",
+          libraryToolHelp: "網搜查證前，AI 可請插件查詢目前帳號可見的館藏。每次最多送出 24 筆名稱、原名、年份、歌手與專輯資料給 AI 服務。查詢主題曲時，可先顯示快速配對結果，網搜會在背景繼續。",
           reasoningEffort: "推理強度",
           searchContextSize: "網搜內容量",
           useDefault: "使用服務預設值",
@@ -231,9 +225,7 @@
           autoDetect: "未命中媒体库时自动询问 AI",
           autoDetectHelp: "未命中媒体库时，服务器收到的搜索文字停留 5 秒，就会询问 AI。媒体库和有效缓存结果可直接显示。",
           libraryTool: "允许 AI 查询媒体库（Function Calling）",
-          libraryToolHelp: "网页核实前，AI 可请求插件查询当前账号可见的媒体。每次最多向 AI 服务发送 24 条名称、原名、年份、歌手与专辑信息。启用并行搜索或查询主题曲时，仍可先显示快速结果。",
-          parallel: "知识判断与网页搜索同时开始",
-          parallelHelp: "模型不认识的作品会更快找到，但每个线索都会多用一次网页搜索，即使模型其实已经知道答案。",
+          libraryToolHelp: "网页核实前，AI 可请求插件查询当前账号可见的媒体。每次最多向 AI 服务发送 24 条名称、原名、年份、歌手与专辑信息。查询主题曲时，可先显示快速匹配结果，网页搜索会在后台继续。",
           reasoningEffort: "推理强度",
           searchContextSize: "网页搜索内容量",
           useDefault: "使用服务默认值",
@@ -292,7 +284,6 @@
       function settings() {
         return { ApiUrl: fields.ApiUrl.value.trim(), ApiKey: fields.ApiKey.value, Model: fields.Model.value.trim(),
           Enabled: fields.Enabled.checked, AutoDetect: fields.AutoDetect.checked, UseLibraryTool: fields.UseLibraryTool.checked,
-          ParallelWebSearch: fields.ParallelWebSearch.checked,
           ReasoningEffort: fields.ReasoningEffort.value, SearchContextSize: fields.SearchContextSize.value,
           TimeoutSeconds: Number(fields.TimeoutSeconds.value), ClearKey: fields.ClearKey.checked };
       }
@@ -313,7 +304,7 @@
       async function load() {
         const value = await request('Settings', null, true);
         for (const key of ['ApiUrl', 'Model', 'TimeoutSeconds', 'ReasoningEffort', 'SearchContextSize']) fields[key].value = read(value, key) ?? '';
-        for (const key of ['Enabled', 'AutoDetect', 'UseLibraryTool', 'ParallelWebSearch']) fields[key].checked = !!read(value, key);
+        for (const key of ['Enabled', 'AutoDetect', 'UseLibraryTool']) fields[key].checked = !!read(value, key);
         fields.ApiKey.value = '';
         fields.ClearKey.checked = false;
         hasKey = !!read(value, 'HasKey');
