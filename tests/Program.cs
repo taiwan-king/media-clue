@@ -28,6 +28,25 @@ using var proven = Response("completed", """
 var media = AiClient.ParseResponse(proven.RootElement);
 Check(media.Length == 2 && media[0].Names.Contains("絕地救援") && media[1].Artist == "David Bowie", "Keep compatible media candidates and genuine title aliases.");
 
+using var identities = Response("completed", """
+    {"candidates":[{"kind":"series","title":"Foreign Language Release","aliases":["A","B","C","D","E","館藏影集"],
+      "identityUrls":["https://www.imdb.com/title/tt9912345/releaseinfo/","https://www.themoviedb.org/movie/1234",
+                      "https://www.themoviedb.org/tv/987654-test","https://imdb.com.example.org/title/tt1234567/"]},
+     {"kind":"song","title":"First Light","artist":"Test performer","aliases":["晨光"],
+      "identityUrls":["https://musicbrainz.org/work/00000000-1111-2222-3333-444444444444",
+                      "https://musicbrainz.org/recording/12345678-1234-1234-1234-123456789abc"]}]}
+    """);
+var identitiesFound = AiClient.ParseResponse(identities.RootElement);
+var seriesIds = SearchProvider.ReadProviderIds(identitiesFound[0]);
+Check(seriesIds.Count == 2 && seriesIds["Imdb"] == "tt9912345" && seriesIds["Tmdb"] == "987654" &&
+    SearchProvider.Matches(identitiesFound[0], new Series { Name = "館藏影集" }),
+    "Keep verified localized names and use TV identifiers only for a series.");
+Check(SearchProvider.ReadProviderIds(identitiesFound[1])["MusicBrainzRecording"] == "12345678-1234-1234-1234-123456789abc",
+    "Use the specific MusicBrainz recording identity.");
+Check(SearchProvider.ReadProviderIds(identitiesFound[1] with
+    { IdentityUrls = ["https://musicbrainz.org/work/00000000-1111-2222-3333-444444444444"] }).Count == 0,
+    "A MusicBrainz work ID cannot replace the recording ID.");
+
 using var failed = Response("failed", """{"candidates":[{"kind":"movie","title":"The Martian"}]}""");
 using var noTool = JsonDocument.Parse("""{"output":[{"type":"message","content":[{"type":"output_text","text":"{\"candidates\":[]}"}]}]}""");
 foreach (var fixture in new[] { failed, noTool })
