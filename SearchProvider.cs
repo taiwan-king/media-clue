@@ -104,7 +104,12 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
         try
         {
             if (SymbolKey(clue) is { } literal)
-                return kinds.Contains(BaseItemKind.Audio) ? SymbolTracks(query, clue, literal, ct).Take(query.Limit ?? 12).ToArray() : [];
+            {
+                // Like the native fast check, look across categories, then return only eligible audio.
+                var audioQuery = new SearchProviderQuery { UserId = id, ParentId = query.ParentId, SearchTerm = clue, IncludeItemTypes = [BaseItemKind.Audio] };
+                var local = SymbolTracks(audioQuery, clue, literal, ct);
+                if (local.Count > 0) return EligibleKinds(query, true).Length > 0 ? local.Take(query.Limit ?? 12).ToArray() : [];
+            }
             if (await HasLibraryResultsAsync(database, query, id, clue, themes, ReadVisible, ct)) return [];
             var webReady = ai.HasOutcome(config, id, clue, findHints, lookup);
             var allowRecall = !themes && lookup is null && (!webReady || !ai.HasVerifiedOutcome(config, id, clue, lookup));
