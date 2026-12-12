@@ -141,7 +141,11 @@ class FakeSearch(BaseHTTPRequestHandler):
         if clue == TOOL_SERIES:
             candidates = [{'kind': 'series', 'title': 'A different release title', 'libraryIndex': 0, 'year': 2023}] if rows else []
         elif clue == TOOL_MUSIC:
-            index = next(row['index'] for row in rows if row['title'] == ENDING_TITLE and 'Magic Vision Girls Party' in row['artists'])
+            versions = [row for row in rows if row['title'] == ENDING_TITLE]
+            assert any('Cover singer' in row['artists'] for row in versions), versions
+            originals = [row for row in versions if any(artist.split(' · ')[0] == 'Magic Vision Girls Party' for artist in row['artists'])]
+            assert len(originals) == 1 and originals[0]['album'] == ALBUM_TITLE, versions
+            index = originals[0]['index']
             candidates = [{'kind': 'song', 'title': 'ときめきアン・ドゥ・トロワ♪', 'artist': 'Magic Vision Girls Party',
                            'libraryIndex': index, 'season': 1, 'role': 'ed', 'credit': 'ED', 'sourceUrl': 'https://example.org/ending'}]
         elif clue == 'smoke trace filter candidate':
