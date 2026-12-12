@@ -43,7 +43,7 @@ Jellyfin 的網址和原本的 App 可繼續使用。AI API 需提供支援 `web
 
 ### 純符號歌名與短作品名
 
-- 直接輸入「＄・￥・€」或「!?」這類純符號歌名時，插件會在目前帳號可見的音樂範圍內核對曲目，無須呼叫 AI。搜尋時可使用全形或半形符號。符號順序不同的曲名會分開處理，直接搜歌名時可能找到多位歌手的同名錄音。
+- 直接輸入「＄・￥・€」或「!?」這類純符號歌名時，插件會在目前帳號可見的音樂範圍內核對曲目。命中時直接顯示，查無曲目時沿用一般 AI 搜尋流程。搜尋時可使用全形或半形符號。符號順序不同的曲名會分開處理，直接搜歌名時可能找到多位歌手的同名錄音。
 - 問主題曲時，可以輸入「FX片尾曲」、「星海的片頭曲」或「86 ED」。搜尋相關專輯時，兩字線索可以出現在名稱中的任何位置，也可以連著其他英文字母。插件再用 AI 回傳的歌曲資料配對。英文縮寫與 OP、ED 之間請留空格。
 - AI 的歌曲候選仍須通過歌手、版本與權限檢查。已快取的候選即使沒有指定錄音編號，也會使用目前的館藏重新核對符號歌名。
 
@@ -98,7 +98,7 @@ For a verified movie or series, the model can return just a temporary index and 
 
 ### Symbol-only tracks and short work names
 
-- Enter a literal title such as `＄・￥・€` or `!?` for a local audio lookup within the current user's library scope. This lookup does not call AI. Full-width and half-width forms match, while symbol order matters. A direct title search may return recordings by different singers.
+- Enter a literal title such as `＄・￥・€` or `!?` for a local audio lookup within the current user's library scope. A local match appears immediately. A miss follows the normal AI search flow. Full-width and half-width forms match, while symbol order matters. A direct title search may return recordings by different singers.
 - For theme songs, try `FX片尾曲` or `86 ED`. A short clue can appear anywhere in a title, including inside a longer word. The plugin checks the resulting tracks against the song identified by AI. Separate Latin initials and OP or ED with a space.
 - AI matches retain performer, recording and access checks. Cached candidates without a track ID are checked against the current library using the same symbol matching rules.
 
