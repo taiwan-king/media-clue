@@ -13,6 +13,7 @@ SERVER = os.environ.get('MEDIA_CLUE_TEST_SERVER', 'http://127.0.0.1:8096')
 FIXTURE_TITLE = 'Media Clue Orbit Fixture?'
 PREMIERE_TITLE = 'Media Clue Premiere Fixture'
 PREMIERE_CLUE = '吃果實動漫'
+IDENTITY_CLUE = 'the academy with a bell made from starlight'
 SONG_TITLE = 'Media Clue Signal Fixture'
 SONG_CLUE = '星際信號的片頭曲'
 RECALL_CLUE = 'astronaut who grows potatoes on Mars?'
@@ -108,9 +109,12 @@ class FakeSearch(BaseHTTPRequestHandler):
         elif clue == 'smoke trace unmatched candidate':
             candidates = [{'kind': 'movie', 'title': 'Absent diagnostic fixture', 'year': 2015}]
         elif clue == PREMIERE_CLUE:
-            candidates = [{'kind': 'series', 'title': PREMIERE_TITLE, 'year': 2023}]
+            candidates = [{'kind': 'series', 'title': 'Foreign Release Name', 'aliases': ['A', 'B', 'C', 'D', 'E', PREMIERE_TITLE], 'year': 2023}]
+        elif clue == IDENTITY_CLUE:
+            candidates = [{'kind': 'series', 'title': 'Foreign Release Name', 'year': 2023,
+                           'identityUrls': ['https://www.themoviedb.org/tv/987654']}]
         elif clue == SONG_CLUE:
-            candidates = [{'kind': 'song', 'title': SONG_TITLE, 'artist': 'Hoshino Test',
+            candidates = [{'kind': 'song', 'title': 'Foreign Song Title', 'aliases': [SONG_TITLE], 'artist': 'Hoshino Test',
                            'artistAliases': ['星野テスト'], 'album': 'Anime soundtrack', 'season': 'Season 1', 'role': 'op',
                            'credit': 'OP', 'sourceUrl': 'https://example.org/opening'}]
         elif clue.rstrip('?？') in ('亂世千金ED', '亂世千金OP'):
@@ -181,7 +185,7 @@ def main():
         tv = urlencode({'name': 'CI TV', 'collectionType': 'tvshows', 'paths': '/tv', 'refreshLibrary': 'false'})
         request('/Library/VirtualFolders?' + tv, {'libraryOptions': {'enableInternetProviders': False}}, headers)
         request('/Library/Refresh', {}, headers)
-        base = {'userId': user_id, 'includeItemTypes': 'Movie', 'recursive': 'true', 'limit': 10}
+        base = {'userId': user_id, 'includeItemTypes': 'Movie', 'recursive': 'true', 'limit': 10, 'fields': 'ProviderIds'}
         series = {**base, 'includeItemTypes': 'Series'}
         for attempt in range(45):
             if attempt == 20:
@@ -206,6 +210,8 @@ def main():
             visible = request('/Items?' + urlencode(base), headers=headers)
             titles = [field(item, 'Name') for item in field(visible, 'Items') or []]
             raise RuntimeError(f'The fixtures did not appear in normal library search. Movies: {titles}; music: {list(paths)}; themes: {list(theme_paths)}; premiere: {premiere}')
+        assert field(known, 'ProviderIds').get('Tmdb') == '987654', known
+        assert field(premiere, 'ProviderIds').get('Tmdb') == '987654', premiere
         assert field(premiere, 'ProductionYear') == 2024, premiere
         assert str(field(premiere, 'PremiereDate')).startswith('2025-01-07'), premiere
         config['enabled'] = True
@@ -246,6 +252,9 @@ def main():
             result = request('/Items?' + urlencode({**base, **filters, 'searchTerm': term}), headers=headers)
             return {field(item, 'Id') for item in field(result, 'Items')}
 
+        assert find_items({'includeItemTypes': 'Movie,Series'}, IDENTITY_CLUE) == {field(premiere, 'Id')}
+        assert not find_items({'includeItemTypes': 'Movie,Series', 'parentId': view_ids['CI Films']}, IDENTITY_CLUE)
+        assert FakeSearch.received_clues.count(IDENTITY_CLUE) == 1, FakeSearch.received_clues
         before = len(FakeSearch.received_clues)
         assert not find_items({'includeItemTypes': 'Series,Episode', 'parentId': view_ids['CI Films']}, '亂世千金ED?')
         assert len(FakeSearch.received_clues) == before, FakeSearch.received_clues
