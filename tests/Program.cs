@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using MediaBrowser.Controller.Entities.Audio;
+using MediaBrowser.Controller.Entities.TV;
 using MediaClue;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -41,6 +42,17 @@ foreach (var fixture in new[] { failed, noTool })
 
 Check(AiClient.Endpoint("https://example.org/gateway/v1/", "models").AbsoluteUri == "https://example.org/gateway/v1/models", "Preserve custom AI base paths.");
 Check(SearchProvider.GetClue("絕地救援", true) is null, "Keep normal title searches local.");
+Check(SearchProvider.GetClue("吃果實動漫？", true) == "吃果實動漫？" &&
+    SearchProvider.GetClue("吃果实的动画?", true) == "吃果实的动画?", "Recognize short questions that describe a work and name its media type.");
+Check(SearchProvider.GetClue("航海王？", true) is null && SearchProvider.GetClue("吃果實動漫", true) is null &&
+    SearchProvider.GetClue("吃果實動漫？", false) is null, "Keep short titles and disabled automatic detection local.");
+var premiereFixture = new Series { Name = "Media Clue Premiere Fixture", ProductionYear = 2024,
+    PremiereDate = new DateTime(2025, 1, 7, 0, 0, 0, DateTimeKind.Utc) };
+var premiereCandidate = new Candidate("series", premiereFixture.Name, [], 2025, null, null);
+Check(SearchProvider.Matches(premiereCandidate, premiereFixture), "Accept the exact title when the candidate year matches the premiere date.");
+Check(!SearchProvider.Matches(premiereCandidate with { Year = 2023 }, premiereFixture) &&
+    !SearchProvider.Matches(premiereCandidate with { Title = "Another fixture" }, premiereFixture),
+    "Keep the year and exact title guards for unrelated editions and series.");
 Check(SearchProvider.GetClue("AI 太空人在火星種馬鈴薯", false) == "太空人在火星種馬鈴薯", "Honor explicit requests even with auto-detection off.");
 Check(SearchProvider.GetClue("有一部片在火星種馬鈴薯", true) is not null, "Detect a natural-language request.");
 const string openingClue = "星際信號的片頭曲";
