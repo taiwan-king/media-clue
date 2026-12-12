@@ -41,11 +41,10 @@ foreach (var fixture in new[] { failed, noTool })
 }
 
 Check(AiClient.Endpoint("https://example.org/gateway/v1/", "models").AbsoluteUri == "https://example.org/gateway/v1/models", "Preserve custom AI base paths.");
-Check(SearchProvider.GetClue("絕地救援", true) is null, "Keep normal title searches local.");
-Check(SearchProvider.GetClue("吃果實動漫？", true) == "吃果實動漫？" &&
-    SearchProvider.GetClue("吃果实的动画?", true) == "吃果实的动画?", "Recognize short questions that describe a work and name its media type.");
-Check(SearchProvider.GetClue("航海王？", true) is null && SearchProvider.GetClue("吃果實動漫", true) is null &&
-    SearchProvider.GetClue("吃果實動漫？", false) is null, "Keep short titles and disabled automatic detection local.");
+Check(SearchProvider.GetClue("  吃果實動漫  ", true) == "吃果實動漫" &&
+    SearchProvider.GetClue("絕地救援", true) == "絕地救援", "Accept plain search text for the library-first flow.");
+Check(SearchProvider.GetClue("   ", true) is null && SearchProvider.GetClue("吃果實動漫", false) is null,
+    "Skip empty searches and honor disabled automatic AI.");
 var premiereFixture = new Series { Name = "Media Clue Premiere Fixture", ProductionYear = 2024,
     PremiereDate = new DateTime(2025, 1, 7, 0, 0, 0, DateTimeKind.Utc) };
 var premiereCandidate = new Candidate("series", premiereFixture.Name, [], 2025, null, null);
@@ -57,16 +56,12 @@ Check(SearchProvider.MatchesEditionYear(premiereCandidate, premiereFixture) &&
     SearchProvider.MatchesEditionYear(premiereCandidate with { Year = 2024 }, premiereFixture) &&
     !SearchProvider.MatchesEditionYear(premiereCandidate with { Year = 2023 }, premiereFixture),
     "Only the production or premiere year can boost a title match.");
-Check(SearchProvider.GetClue("AI 太空人在火星種馬鈴薯", false) == "太空人在火星種馬鈴薯", "Honor explicit requests even with auto-detection off.");
-Check(SearchProvider.GetClue("有一部片在火星種馬鈴薯", true) is not null, "Detect a natural-language request.");
 const string openingClue = "星際信號的片頭曲";
-Check(SearchProvider.GetClue(openingClue, true) == openingClue, "Recognize an opening theme without punctuation or an AI prefix.");
-Check(SearchProvider.GetClue(openingClue, false) is null, "Honor disabled automatic detection.");
-Check(SearchProvider.GetClue("星际信号的片头曲", true) is not null, "Recognize a Simplified Chinese theme clue.");
-Check(SearchProvider.GetClue("opening theme for Orbit Signal", true) is not null, "Recognize an English theme clue.");
-Check(SearchProvider.GetClue("星際信號OP", true) is not null, "Recognize short OP clues without an AI prefix.");
-Check(SearchProvider.GetClue("Orbit ED?", true) is not null, "Recognize the ED suffix at a word boundary.");
-Check(SearchProvider.GetClue("BEBOP", true) is null, "Keep ordinary titles ending in letters OP local.");
+Check(SearchProvider.IsThemeClue("星际信号的片头曲"), "Recognize a Simplified Chinese theme clue.");
+Check(SearchProvider.IsThemeClue("opening theme for Orbit Signal"), "Recognize an English theme clue.");
+Check(SearchProvider.IsThemeClue("星際信號OP"), "Recognize short OP clues without an AI prefix.");
+Check(SearchProvider.IsThemeClue("Orbit ED?"), "Recognize the ED suffix at a word boundary.");
+Check(!SearchProvider.IsThemeClue("BEBOP"), "Keep ordinary titles ending in letters OP local.");
 using var songResponse = Response("completed", """
     {"candidates":[{"kind":"song","title":"Signal","artist":"Hoshino Test","artistAliases":["星野テスト"],"album":"Anime soundtrack"}]}
     """);
@@ -83,7 +78,6 @@ Check(SearchProvider.IsThemeClue("星際信號的 ED2?"), "Recognize numbered op
 Check(SearchProvider.GetSeriesHint("亂世千金ED?") == "亂世千金" &&
     SearchProvider.GetSeriesHint("無職轉生第二季的片尾曲") == "無職轉生" &&
     SearchProvider.GetSeriesHint("opening theme for Orbit Signal") == "Orbit Signal", "Extract the work from Chinese and English theme clues.");
-Check(SearchProvider.GetClue("Ed Sheeran", true) is null, "Keep ordinary artist names local.");
 const string fixtureAlbum = "亂世千金倪亞·利斯頓 轉生為嬌弱千金的弒神武人華麗無雙錄";
 var endingSong = new Candidate("song", "ときめきアン・ドゥ・トロワ♪", ["Tokimeki Un, Deux, Trois♪"], null, "魔法映像ひろめ隊", null,
     ArtistAliases: ["Magic Vision Girls Party"], SeriesNames: ["亂世千金"], Role: "ed");
@@ -197,8 +191,6 @@ var quickOpenings = AiClient.ParseThemeRecall(quickThemes.RootElement, ThemeRole
 Check(quickOpenings.Length == 1 && quickOpenings[0].Title == "Lift Off" && quickOpenings[0].SeriesNames?.Single() == "Orbit Signal",
     "Accept quick theme answers without a source but keep only songs credited in the requested role.");
 Check(AiClient.ParseThemeRecall(quickThemes.RootElement, ThemeRoles.None).Length == 0, "Use the quick theme pass only for theme clues.");
-Check(SearchProvider.GetClue("?火星種馬鈴薯的電影", false) == "火星種馬鈴薯的電影" && SearchProvider.GetClue("？ 太空人種馬鈴薯", false) == "太空人種馬鈴薯",
-    "Start a search explicitly with a leading question mark.");
 var looseOpening = new Candidate("song", "刀劍神域 OP courage", [], null, "戸松遥", null, SeriesNames: ["刀劍神域"]);
 Check(SearchProvider.Matches(looseOpening, new Audio { Name = "刀劍神域 OP courage", Path = "/downloads/刀劍神域 OP courage.mp3" }),
     "Match a loose recording named after the work.");
@@ -323,6 +315,12 @@ async Task<Candidate[]> AbandonedRun(CancellationToken token)
     await Task.Delay(Timeout.Infinite, token);
     return [];
 }
+var originalObservation = shared.NoteSearch("quiet-device", "first clue");
+Check(shared.NoteSearch("quiet-device", "first clue") == originalObservation, "Sibling requests keep the original idle timer.");
+shared.NoteSearch("quiet-device", "different clue");
+var replacedObservation = shared.NoteSearch("quiet-device", "first clue");
+Check(!shared.IsLatest("quiet-device", originalObservation) && shared.IsLatest("quiet-device", replacedObservation),
+    "Returning to an earlier query starts a fresh idle timer.");
 shared.NoteSearch("typist", "partial clue");
 using (var typing = new CancellationTokenSource(100))
 {
