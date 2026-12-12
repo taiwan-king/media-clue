@@ -11,6 +11,8 @@ from urllib.request import Request, urlopen
 
 SERVER = os.environ.get('MEDIA_CLUE_TEST_SERVER', 'http://127.0.0.1:8096')
 FIXTURE_TITLE = 'Media Clue Orbit Fixture?'
+PREMIERE_TITLE = 'Media Clue Premiere Fixture'
+PREMIERE_CLUE = '吃果實動漫？'
 SONG_TITLE = 'Media Clue Signal Fixture'
 SONG_CLUE = '星際信號的片頭曲'
 RECALL_CLUE = 'astronaut who grows potatoes on Mars?'
@@ -102,6 +104,8 @@ class FakeSearch(BaseHTTPRequestHandler):
             candidates = [{'kind': 'movie', 'title': ''}]
         elif clue == 'smoke trace unmatched candidate':
             candidates = [{'kind': 'movie', 'title': 'Absent diagnostic fixture', 'year': 2015}]
+        elif clue == PREMIERE_CLUE:
+            candidates = [{'kind': 'series', 'title': PREMIERE_TITLE, 'year': 2025}]
         elif clue == SONG_CLUE:
             candidates = [{'kind': 'song', 'title': SONG_TITLE, 'artist': 'Hoshino Test',
                            'artistAliases': ['星野テスト'], 'album': 'Anime soundtrack', 'season': 'Season 1', 'role': 'op',
@@ -171,8 +175,11 @@ def main():
         request('/Library/VirtualFolders?' + params, {'libraryOptions': {'enableInternetProviders': False}}, headers)
         music = urlencode({'name': 'CI Music', 'collectionType': 'music', 'paths': '/music', 'refreshLibrary': 'false'})
         request('/Library/VirtualFolders?' + music, {'libraryOptions': {'enableInternetProviders': False}}, headers)
+        tv = urlencode({'name': 'CI TV', 'collectionType': 'tvshows', 'paths': '/tv', 'refreshLibrary': 'false'})
+        request('/Library/VirtualFolders?' + tv, {'libraryOptions': {'enableInternetProviders': False}}, headers)
         request('/Library/Refresh', {}, headers)
         base = {'userId': user_id, 'includeItemTypes': 'Movie', 'recursive': 'true', 'limit': 10}
+        series = {**base, 'includeItemTypes': 'Series'}
         for attempt in range(45):
             if attempt == 20:
                 request('/Library/Refresh', {}, headers)
@@ -186,14 +193,21 @@ def main():
             for term in (ENDING_TITLE, 'リスポーン'):
                 result = request('/Items?' + urlencode({**songs, 'searchTerm': term}), headers=headers)
                 theme_paths.update({field(track, 'Path'): field(track, 'Id') for track in field(result, 'Items') or []})
-            if (known is not None and {'/music/original.mp3', '/music/cover.mp3'} <= paths.keys()
+            premieres = request('/Items?' + urlencode({**series, 'searchTerm': PREMIERE_TITLE}), headers=headers)
+            premiere = next((item for item in field(premieres, 'Items') or [] if field(item, 'Name') == PREMIERE_TITLE), None)
+            if (known is not None and premiere is not None and {'/music/original.mp3', '/music/cover.mp3'} <= paths.keys()
                     and {OPENING_PATH, ENDING_PATH, COVER_PATH} <= theme_paths.keys()):
                 break
             time.sleep(2)
         else:
             visible = request('/Items?' + urlencode(base), headers=headers)
             titles = [field(item, 'Name') for item in field(visible, 'Items') or []]
-            raise RuntimeError(f'The fixtures did not appear in normal library search. Movies: {titles}; music: {list(paths)}; themes: {list(theme_paths)}')
+            raise RuntimeError(f'The fixtures did not appear in normal library search. Movies: {titles}; music: {list(paths)}; themes: {list(theme_paths)}; premiere: {premiere}')
+        assert field(premiere, 'ProductionYear') == 2024, premiere
+        assert str(field(premiere, 'PremiereDate')).startswith('2025-01-07'), premiere
+        short_search = request('/Items?' + urlencode({**series, 'searchTerm': PREMIERE_CLUE}), headers=headers)
+        assert {field(item, 'Id') for item in field(short_search, 'Items')} == {field(premiere, 'Id')}, short_search
+        assert FakeSearch.received_clues.count(PREMIERE_CLUE) == 1, FakeSearch.received_clues
         direct = request('/Items?' + urlencode({**base, 'searchTerm': FIXTURE_TITLE}), headers=headers)
         assert any(field(item, 'Id') == field(known, 'Id') for item in field(direct, 'Items')), direct
         assert FIXTURE_TITLE not in FakeSearch.received_clues, 'An exact library title was sent to AI.'
