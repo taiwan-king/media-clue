@@ -105,7 +105,7 @@ class FakeSearch(BaseHTTPRequestHandler):
         elif clue == 'smoke trace unmatched candidate':
             candidates = [{'kind': 'movie', 'title': 'Absent diagnostic fixture', 'year': 2015}]
         elif clue == PREMIERE_CLUE:
-            candidates = [{'kind': 'series', 'title': PREMIERE_TITLE, 'year': 2025}]
+            candidates = [{'kind': 'series', 'title': PREMIERE_TITLE, 'year': 2023}]
         elif clue == SONG_CLUE:
             candidates = [{'kind': 'song', 'title': SONG_TITLE, 'artist': 'Hoshino Test',
                            'artistAliases': ['星野テスト'], 'album': 'Anime soundtrack', 'season': 'Season 1', 'role': 'op',
