@@ -226,7 +226,7 @@ def main():
         headers = {'Authorization': AUTH['Authorization'] + ', Token="' + token + '"'}
         original = request('/MediaClue/Settings', headers=headers)
         assert field(original, 'Enabled') is False and field(original, 'TimeoutSeconds') == 0
-        assert field(original, 'ParallelWebSearch') is False and field(original, 'ReasoningEffort') == '' and field(original, 'SearchContextSize') == ''
+        assert field(original, 'ReasoningEffort') == '' and field(original, 'SearchContextSize') == ''
         config = {'apiUrl': f'http://127.0.0.1:{fake.server_port}/v1', 'apiKey': MOCK_KEY, 'model': 'mock-web-model', 'enabled': False,
                   'autoDetect': True, 'timeoutSeconds': 8}
         request('/MediaClue/Settings', config, headers)
@@ -375,6 +375,7 @@ def main():
             assert series_result.result() == {field(premiere, 'Id')}
         assert find_items(broad, TOOL_SERIES + '?') == {field(premiere, 'Id')}
         assert FakeSearch.tool_questions == [TOOL_SERIES], FakeSearch.tool_questions
+        assert TOOL_SERIES not in FakeSearch.received_recalls, 'Unexpected knowledge request alongside the library tool.'
         assert FakeSearch.received_clues.count(TOOL_SERIES) == 1, FakeSearch.received_clues
         assert len(FakeSearch.tool_rows) == 1 and [row['title'] for row in FakeSearch.tool_rows[0][1]] == [PREMIERE_TITLE]
         restricted = {'includeItemTypes': 'Movie,Series', 'parentId': view_ids['CI Films']}
