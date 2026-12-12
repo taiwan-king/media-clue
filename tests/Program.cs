@@ -56,7 +56,6 @@ Check(SearchProvider.MatchesEditionYear(premiereCandidate, premiereFixture) &&
     SearchProvider.MatchesEditionYear(premiereCandidate with { Year = 2024 }, premiereFixture) &&
     !SearchProvider.MatchesEditionYear(premiereCandidate with { Year = 2023 }, premiereFixture),
     "Only the production or premiere year can boost a title match.");
-const string openingClue = "星際信號的片頭曲";
 Check(SearchProvider.IsThemeClue("星际信号的片头曲"), "Recognize a Simplified Chinese theme clue.");
 Check(SearchProvider.IsThemeClue("opening theme for Orbit Signal"), "Recognize an English theme clue.");
 Check(SearchProvider.IsThemeClue("星際信號OP"), "Recognize short OP clues without an AI prefix.");
