@@ -109,7 +109,7 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
             var cachedRecall = allowRecall ? ai.CachedRecall(config, clue) : null;
             if (cachedRecall is { Length: > 0 } && ai.IsLatest(owner, observedAt))
             {
-                Trace().Cache();
+                Trace().Cache(cachedRecall);
                 var hits = await RecallMatchesAsync(cachedRecall);
                 if (hits.Length > 0) return hits;
             }
@@ -171,7 +171,7 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
             }
             void Preview(Candidate row)
             {
-                if (previewToken.IsCancellationRequested || !kinds.Contains(KindOf(row)) ||
+                if (previewToken.IsCancellationRequested || row.SelectedTrackId.HasValue || !kinds.Contains(KindOf(row)) ||
                     (themes && !KeepRequestedSeason([row], seasonRequest).Any())) return;
                 lock (early)
                 {
@@ -216,20 +216,21 @@ public sealed class SearchProvider(AiClient ai, ISearchManager searches, ILibrar
             // answer only after a web miss or failure, without starting a second AI request.
             Candidate[] Fallback() => findHints is null ? [] : ai.CachedThemes(config, id, lookup?.ParentId, clue);
             Candidate[] candidates;
+            SearchResult[] results;
+            long matchStart;
             try
             {
                 candidates = Prepare(await ai.ResolveAsync(config, id, clue, owner, Remaining(), ct, reference, request, findHints, lookup, trace, Preview), "web");
+                matchStart = Stopwatch.GetTimestamp();
+                results = await MatchAsync(candidates, "web");
             }
             catch (MediaClueException) when (findHints is not null)
             {
-                previewLifetime.Cancel();
                 var hits = await QuickAsync(Fallback());
                 if (hits.Length > 0) return hits;
                 throw;
             }
-            var matchStart = Stopwatch.GetTimestamp();
-            var results = await MatchAsync(candidates, "web");
-            previewLifetime.Cancel();
+            finally { previewLifetime.Cancel(); }
             if (results.Length == 0 && Fallback() is { Length: > 0 } cached)
             {
                 var hits = await QuickAsync(cached);
