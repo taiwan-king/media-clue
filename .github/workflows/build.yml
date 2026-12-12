@@ -106,6 +106,10 @@ jobs:
           ffmpeg -hide_banner -loglevel error -f lavfi -i anullsrc=r=44100:cl=stereo -t 1 -c:a libmp3lame \
             -metadata title='Tokimeki Un, Deux, Trois♪' -metadata artist='Cover singer' -metadata album='Unrelated soundtrack' "$testdir/music/ending-cover.mp3"
           printf '%s' '<movie><title>Media Clue Orbit Fixture?</title><year>2015</year></movie>' > "$testdir/library/Media Clue Orbit Fixture (2015)/movie.nfo"
+          premiere_fixture="$testdir/tv/Media Clue Premiere Fixture"
+          mkdir -p "$premiere_fixture"
+          cp "$testdir/library/Media Clue Orbit Fixture (2015)/Media Clue Orbit Fixture (2015).mp4" "$premiere_fixture/Media Clue Premiere Fixture S01E01.mp4"
+          printf '%s' '<tvshow><title>Media Clue Premiere Fixture</title><year>2024</year><premiered>2025-01-07</premiered></tvshow>' > "$premiere_fixture/tvshow.nfo"
           unzip -q "dist/MediaClue_$version.zip" -d "$plugin_dir"
           python3 - <<'PY'
           import json, os
@@ -124,7 +128,7 @@ jobs:
             echo "Image pull failed (attempt $attempt); retrying." >&2
             sleep $((attempt * 10))
           done
-          docker run --detach --rm --name media-clue-ci --network host -v "$testdir/config:/config" -v "$testdir/library:/media:ro" -v "$testdir/music:/music:ro" "$image"
+          docker run --detach --rm --name media-clue-ci --network host -v "$testdir/config:/config" -v "$testdir/library:/media:ro" -v "$testdir/music:/music:ro" -v "$testdir/tv:/tv:ro" "$image"
           python3 tests/server_smoke.py
           sleep 3
           if ! sudo find "$testdir/config" -name ai-outcomes.json | grep -q .; then
