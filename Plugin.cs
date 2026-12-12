@@ -37,6 +37,7 @@ public sealed class PluginConfiguration : BasePluginConfiguration
     public bool Enabled { get; set; }
     public bool AutoDetect { get; set; } = true;
     public int TimeoutSeconds { get; set; }
+    public bool UseLibraryTool { get; set; }
     public bool ParallelWebSearch { get; set; }
     public string ReasoningEffort { get; set; } = string.Empty;
     public string SearchContextSize { get; set; } = string.Empty;
@@ -53,7 +54,7 @@ public sealed class Services : IPluginServiceRegistrator
 
 public sealed record SettingsRequest(string? ApiUrl, string? ApiKey, string? Model, bool Enabled,
     bool AutoDetect, int TimeoutSeconds, bool ClearKey = false, bool ParallelWebSearch = false, string? ReasoningEffort = null,
-        string? SearchContextSize = null);
+        string? SearchContextSize = null, bool UseLibraryTool = false);
 
 public sealed record ForgetRequest(string? Clue);
 
@@ -67,7 +68,7 @@ public sealed class SettingsController(AiClient web) : ControllerBase
     {
         var config = Plugin.Instance!.Configuration;
         return Ok(new { config.ApiUrl, HasKey = config.ApiKey.Length > 0, config.Model,
-            config.Enabled, config.AutoDetect, config.TimeoutSeconds, config.ParallelWebSearch, config.ReasoningEffort,
+            config.Enabled, config.AutoDetect, config.TimeoutSeconds, config.UseLibraryTool, config.ParallelWebSearch, config.ReasoningEffort,
                 config.SearchContextSize });
     }
 
@@ -156,7 +157,8 @@ public sealed class SettingsController(AiClient web) : ControllerBase
         return new PluginConfiguration
         {
             ApiUrl = url, ApiKey = key, Model = model, Enabled = request.Enabled,
-            AutoDetect = request.AutoDetect, ParallelWebSearch = request.ParallelWebSearch,
+            AutoDetect = request.AutoDetect, UseLibraryTool = request.UseLibraryTool,
+            ParallelWebSearch = request.ParallelWebSearch,
                 ReasoningEffort = Pick(request.ReasoningEffort, AiClient.Efforts), SearchContextSize = Pick(request.SearchContextSize, AiClient.ContextSizes),
             TimeoutSeconds = request.TimeoutSeconds <= 0 ? 0 : Math.Clamp(request.TimeoutSeconds, 3, 3600)
         };
