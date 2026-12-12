@@ -39,8 +39,8 @@ Jellyfin 的網址和原本的 App 可繼續使用。AI API 需提供支援 `web
 
 ### 快速結果和資料流向
 
-- 開啟館藏查詢時，一般線索預設依序完成函式查詢與網搜。勾選「知識判斷與網搜同時開始」會另外請模型先做快速判斷，可先顯示命中項目，完整查證留在背景完成。
-- 關閉館藏查詢時，一般線索先用模型知識辨認，未命中再網搜。若啟用同步搜尋，兩者會同時開始。
+- 開啟館藏查詢時，一般線索依序完成函式查詢與網搜，不另外請模型做知識判斷。
+- 關閉館藏查詢時，一般線索先用模型知識辨認，未命中再網搜。
 - 兩種模式搜尋 OP 或 ED 時，插件若能辨認作品名，可先以相關專輯和單曲做快速判斷，另外將最多 24 首歌的曲名、歌手和專輯交給 AI。AI 可用清單序號挑出對應曲目，省略序號時可依唯一相符的曲名辨認。插件會重新核對曲名、權限與範圍，保留缺少歌手標籤的已選曲目，排除歌手或錄音識別碼明確衝突的版本。
 - 逐季網搜在背景進行，網搜曲目須附公開來源。後續搜尋優先採用已查證的命中結果。若網搜失敗、沒有合格曲目或在該分類找不到館藏，插件會再用同帳號可用的快速清單核對，這一步不會另發 AI 請求。
 - 設定頁支援繁體中文、簡體中文和英文，其他語系顯示英文。AI 金鑰由伺服器保存，設定頁只顯示是否已儲存。
@@ -51,7 +51,7 @@ AI 等待時間預設為 0，搜尋畫面不限時。選填的上限從開始詢
 
 成功的網搜和一般知識判斷清單會存入插件資料夾，保留 30 天，重啟後仍可使用。主題曲快速清單僅存於記憶體，最長 30 天，重啟後清除。空清單只在記憶體保留 10 分鐘，失敗約 2 分鐘。啟用館藏查詢後，查證結果會按帳號與搜尋範圍隔離。未使用館藏資料的快速判斷與一般網搜結果可跨帳號共用。改用其他 API 網址、模型或館藏查詢模式時會分開使用查證快取。
 
-設定頁「最近的 AI 線索」僅在記憶體保留最近 50 筆，列出候選、來源、命中數與耗時。可清除單筆或全部結果。伺服器日誌可依 Media Clue 搜尋識別碼查詢裝置、搜尋範圍、快取和配對數。主題曲日誌會依快速判斷或網搜標出被排除的候選序號及原因，例如角色衝突、缺少來源、季別不符或未找到可見曲目。`search_library` 日誌提供關鍵詞數、回傳筆數與耗時，不列出搜尋文字、館藏名稱、帳號或金鑰。
+設定頁「最近的 AI 線索」僅在記憶體保留最近 50 筆，列出候選、來源、命中數與耗時。可清除單筆或全部結果。伺服器日誌可依 Media Clue 搜尋識別碼查詢裝置、搜尋範圍、快取和配對數。主題曲日誌會依快速判斷或網搜標出被排除的候選序號及原因，例如片頭與片尾標記衝突、缺少來源、季別不符或未找到可見曲目。`search_library` 日誌提供關鍵詞數、回傳筆數與耗時，不列出搜尋文字、館藏名稱、帳號或金鑰。
 
 ## 建置與發行
 
@@ -72,7 +72,7 @@ Turn on **Let AI search the library (Function Calling)** and save. It is off by 
 3. AI uses these rows and public web evidence to identify the work or recording. It can select a verified local name by index. An empty list still leads to web verification and a fresh lookup by verified names and provider IDs. If the initial tool request is rejected or invalid, the plugin falls back to regular web search.
 4. Jellyfin rechecks access, scope and media type on every search. Movies and series are separate. Year ranks editions. Songs use recording IDs or title and performer metadata. Sources can include TMDB, IMDb, MusicBrainz and official release pages. Theme checks distinguish OP from ED and use available season and part information. Use global or music search to find songs when a TV library only shows series and episodes.
 
-A successful tool and web verification sequence takes two AI requests. Category requests for the same account, scope and clue share this work. With the tool off, ordinary clues use model knowledge first and web search on a miss. The parallel setting adds an early knowledge answer alongside web verification in either mode. For recognizable theme clues, either mode can also send up to 24 related track titles, artists and albums for a quick check. The server maps temporary indexes back to tracks and can resolve a unique matching title if the index is omitted. It checks the current user's access, scope and track title again. A selected track can lack artist tags, but a conflicting performer or recording ID disqualifies a match.
+A successful tool and web verification sequence takes two AI requests. Category requests for the same account, scope and clue share this work. With the tool off, ordinary clues use model knowledge first and web search on a miss. With the tool on, ordinary clues go directly through the library and web checks without a separate knowledge request. For recognizable theme clues, either mode can also send up to 24 related track titles, artists and albums for a quick check. The server maps temporary indexes back to tracks and can resolve a unique matching title if the index is omitted. It checks the current user's access, scope and track title again. A selected track can lack artist tags, but a conflicting performer or recording ID disqualifies a match.
 
 Web verification continues in the background and requires a public source for each theme. Subsequent searches prefer verified matches. On error, an empty list or no visible match for the requested category, the plugin checks the user's cached quick list again without another AI request.
 
