@@ -14,7 +14,7 @@ async function verifyLocale(locale, expected) {
   const form = {
     elements: {
       ApiUrl: element({ value: 'https://example.org/v1' }), ApiKey: element({ value: '' }), Model: element({ value: 'sample-model' }),
-      Enabled: element({ checked: true }), AutoDetect: element({ checked: true }), UseLibraryTool: element({ checked: false }), ParallelWebSearch: element({ checked: false }),
+      Enabled: element({ checked: true }), AutoDetect: element({ checked: true }), UseLibraryTool: element({ checked: false }),
       ReasoningEffort: element({ value: '' }), SearchContextSize: element({ value: '' }),
       TimeoutSeconds: element({ value: '12' }), ClearKey: element({ checked: false }), ModelSelect: element({})
     },

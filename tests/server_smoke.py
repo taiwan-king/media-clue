@@ -15,6 +15,7 @@ PREMIERE_TITLE = 'Media Clue Premiere Fixture'
 PREMIERE_CLUE = '吃果實動漫'
 TOOL_SERIES = '吃果實的動畫'
 TOOL_MUSIC = 'Nia Liston ending theme'
+FALLBACK_CLUES = ('亂世千金片尾曲', '亂世千金第一季ED', '亂世千金的片尾曲')
 TOOL_UNSUPPORTED = 'a space traveller stranded in a distant world'
 IDENTITY_CLUE = 'the academy with a bell made from starlight'
 SONG_TITLE = 'Media Clue Signal Fixture'
@@ -88,7 +89,7 @@ class FakeSearch(BaseHTTPRequestHandler):
             assert not content['store'] and not content['stream'] and not content['parallel_tool_calls']
             question = content['input'][0]['content']
             self.tool_questions.append(question)
-            kind, terms = ('song', ['Tokimeki', 'リスポーン']) if question == TOOL_MUSIC else ('series', ['Premiere', 'Premiere'])
+            kind, terms = ('song', ['Tokimeki', 'リスポーン']) if question in (TOOL_MUSIC, *FALLBACK_CLUES) else ('series', ['Premiere', 'Premiere'])
             call = {'type': 'function_call', 'name': 'search_library', 'id': 'relay',
                     'arguments': json.dumps({'kind': kind, 'terms': terms})}
             if question == TOOL_MUSIC:
@@ -108,6 +109,12 @@ class FakeSearch(BaseHTTPRequestHandler):
             self.first_request_at.setdefault(question, time.monotonic())
             if question == RECALL_CLUE:
                 known = [{'kind': 'movie', 'title': FIXTURE_TITLE, 'year': 2015}]
+            elif question in FALLBACK_CLUES:
+                hints = json.loads(raw)['libraryCandidates']
+                assert all(set(hint) == {'index', 'title', 'artists', 'album'} for hint in hints)
+                index = next(h['index'] for h in hints if h['title'] == ENDING_TITLE)
+                known = [{'kind': 'song', 'title': 'ときめきアン・ドゥ・トロワ♪', 'artist': 'Magic Vision Girls Party',
+                          'libraryIndex': index, 'season': 1, 'role': 'ending', 'credit': 'ED'}]
             elif question == QUICK_THEME_CLUE:
                 known = [{'kind': 'song', 'title': 'リスポーン!!', 'aliases': ['01. リスポーン!!'], 'artist': '前田佳織里',
                           'season': 1, 'role': 'op', 'credit': 'OP'}]
@@ -135,11 +142,17 @@ class FakeSearch(BaseHTTPRequestHandler):
             clue = payload['question']
         self.received_clues.append(clue)
         self.first_request_at.setdefault(clue, time.monotonic())
-        if clue == 'simulate unavailable AI':
+        if clue in ('simulate unavailable AI', FALLBACK_CLUES[2]):
             self.reply({'error': 'Fixture unavailable'}, 503)
             return
         if clue == TOOL_SERIES:
             candidates = [{'kind': 'series', 'title': 'A different release title', 'libraryIndex': 0, 'year': 2023}] if rows else []
+        elif clue == FALLBACK_CLUES[0]:
+            candidates = [{'kind': 'song', 'title': 'Opening only', 'artist': 'Test', 'role': 'op', 'credit': 'OP',
+                           'sourceUrl': 'https://example.org/opening'}]
+        elif clue == FALLBACK_CLUES[1]:
+            candidates = [{'kind': 'song', 'title': 'Missing song', 'artist': 'Test', 'role': 'ed', 'credit': 'ED',
+                           'season': 1, 'sourceUrl': 'https://example.org/ending'}]
         elif clue == TOOL_MUSIC:
             versions = [row for row in rows if row['title'] == ENDING_TITLE]
             assert any('Cover singer' in row['artists'] for row in versions), versions
@@ -163,7 +176,7 @@ class FakeSearch(BaseHTTPRequestHandler):
                            'credit': 'OP', 'sourceUrl': 'https://example.org/opening'}]
         elif clue.rstrip('?？') in ('亂世千金ED', '亂世千金OP'):
             hints = payload.get('libraryCandidates', [])
-            assert all(set(hint) == {'title', 'artists', 'album'} and hint['album'] == ALBUM_TITLE for hint in hints), hints
+            assert all(set(hint) == {'index', 'title', 'artists', 'album'} and hint['album'] == ALBUM_TITLE for hint in hints), hints
             assert not any('Cover singer' in hint['artists'] for hint in hints), hints
             ending = {'kind': 'song', 'title': 'ときめきアン・ドゥ・トロワ♪', 'artist': '魔法映像ひろめ隊',
                       'season': 1, 'role': 'ed', 'credit': 'ED', 'sourceUrl': 'https://example.org/ending'}
@@ -213,7 +226,7 @@ def main():
         headers = {'Authorization': AUTH['Authorization'] + ', Token="' + token + '"'}
         original = request('/MediaClue/Settings', headers=headers)
         assert field(original, 'Enabled') is False and field(original, 'TimeoutSeconds') == 0
-        assert field(original, 'ParallelWebSearch') is False and field(original, 'ReasoningEffort') == '' and field(original, 'SearchContextSize') == ''
+        assert field(original, 'ReasoningEffort') == '' and field(original, 'SearchContextSize') == ''
         config = {'apiUrl': f'http://127.0.0.1:{fake.server_port}/v1', 'apiKey': MOCK_KEY, 'model': 'mock-web-model', 'enabled': False,
                   'autoDetect': True, 'timeoutSeconds': 8}
         request('/MediaClue/Settings', config, headers)
@@ -362,6 +375,7 @@ def main():
             assert series_result.result() == {field(premiere, 'Id')}
         assert find_items(broad, TOOL_SERIES + '?') == {field(premiere, 'Id')}
         assert FakeSearch.tool_questions == [TOOL_SERIES], FakeSearch.tool_questions
+        assert TOOL_SERIES not in FakeSearch.received_recalls, 'Unexpected knowledge request alongside the library tool.'
         assert FakeSearch.received_clues.count(TOOL_SERIES) == 1, FakeSearch.received_clues
         assert len(FakeSearch.tool_rows) == 1 and [row['title'] for row in FakeSearch.tool_rows[0][1]] == [PREMIERE_TITLE]
         restricted = {'includeItemTypes': 'Movie,Series', 'parentId': view_ids['CI Films']}
@@ -369,6 +383,19 @@ def main():
         assert FakeSearch.tool_rows[-1] == (TOOL_SERIES, []), FakeSearch.tool_rows
         assert find_items(music_only, TOOL_MUSIC) == {theme_paths[ENDING_PATH]}
         assert FakeSearch.tool_questions.count(TOOL_MUSIC) == 1
+        # The Android client can request another category after verification finishes. Neither an empty
+        # list, a nonmatching list, nor an upstream error should hide the scoped quick result or retry AI.
+        for clue in FALLBACK_CLUES:
+            assert find_items(broad, clue) == {theme_paths[ENDING_PATH]}, clue
+            for _ in range(20):
+                if clue in FakeSearch.received_clues:
+                    break
+                time.sleep(0.1)
+            time.sleep(0.5)
+            assert find_items({'includeItemTypes': 'Audio', 'mediaTypes': 'Audio'}, clue) == {theme_paths[ENDING_PATH]}, clue
+            assert FakeSearch.received_clues.count(clue) == FakeSearch.tool_questions.count(clue) == 1, clue
+            assert sum(clue in raw for raw in FakeSearch.received_recalls) == 1, clue
+        assert not find_items({'includeItemTypes': 'Audio', 'parentId': view_ids['CI Films']}, FALLBACK_CLUES[0])
         assert find_items(base, TOOL_UNSUPPORTED) == {field(known, 'Id')}
         assert FakeSearch.tool_questions.count(TOOL_UNSUPPORTED) == FakeSearch.received_clues.count(TOOL_UNSUPPORTED) == 1
         print('Verified library tool replay, scope isolation, category sharing, songs and unsupported-provider fallback.', flush=True)
