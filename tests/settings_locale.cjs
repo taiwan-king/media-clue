@@ -6,7 +6,7 @@ const html = fs.readFileSync('Settings.html', 'utf8');
 const [, script] = html.match(/<script>([\s\S]*?)<\/script>/);
 
 async function verifyLocale(locale, expected) {
-  const labels = ['title', 'test', 'save'].map(key => ({ dataset: { i18n: key } }));
+  const labels = ['title', 'test', 'save', 'libraryTool'].map(key => ({ dataset: { i18n: key } }));
   const status = {};
   const modelButton = { addEventListener() {} };
   const testButton = { addEventListener(_event, listener) { this.click = listener; } };
@@ -14,7 +14,7 @@ async function verifyLocale(locale, expected) {
   const form = {
     elements: {
       ApiUrl: element({ value: 'https://example.org/v1' }), ApiKey: element({ value: '' }), Model: element({ value: 'sample-model' }),
-      Enabled: element({ checked: true }), AutoDetect: element({ checked: true }), ParallelWebSearch: element({ checked: false }),
+      Enabled: element({ checked: true }), AutoDetect: element({ checked: true }), UseLibraryTool: element({ checked: false }), ParallelWebSearch: element({ checked: false }),
       ReasoningEffort: element({ value: '' }), SearchContextSize: element({ value: '' }),
       TimeoutSeconds: element({ value: '12' }), ClearKey: element({ checked: false }), ModelSelect: element({})
     },
@@ -41,11 +41,11 @@ async function verifyLocale(locale, expected) {
 }
 
 async function main() {
-  const english = { language: 'en', labels: ['Media Clue', 'Test web search', 'Save'], error: 'English message' };
+  const english = { language: 'en', labels: ['Media Clue', 'Test web search', 'Save', 'Let AI search the library (Function Calling)'], error: 'English message' };
   await verifyLocale('en-US', english);
   await verifyLocale('fr-FR', english);
-  await verifyLocale('zh-TW', { language: 'zh-Hant', labels: ['媒體線索', '測試網搜', '儲存'], error: '繁中提示' });
-  await verifyLocale('zh-CN', { language: 'zh-Hans', labels: ['媒体线索', '测试网页搜索', '保存'], error: '简中提示' });
+  await verifyLocale('zh-TW', { language: 'zh-Hant', labels: ['媒體線索', '測試網搜', '儲存', '允許 AI 查詢館藏（Function Calling）'], error: '繁中提示' });
+  await verifyLocale('zh-CN', { language: 'zh-Hans', labels: ['媒体线索', '测试网页搜索', '保存', '允许 AI 查询媒体库（Function Calling）'], error: '简中提示' });
 }
 
 main().catch(error => { console.error(error); process.exitCode = 1; });
